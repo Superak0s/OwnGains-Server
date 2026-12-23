@@ -67,6 +67,12 @@ describe("session route edges", () => {
       .set(auth(lifter.token))
       .send({ split: "s", oldName: "a", newName: " " })
       .expect(400)
+    // Longer than exercises.name, which used to reach the INSERT as a 500.
+    await request(app)
+      .post("/api/sessions/rename-exercise")
+      .set(auth(lifter.token))
+      .send({ split: "s", oldName: "a", newName: "x".repeat(256) })
+      .expect(400)
     const { body } = await request(app).get("/api/sessions?dayNumber=2").set(auth(lifter.token)).expect(200)
     expect(body.sessions.every((s: { dayNumber: number }) => s.dayNumber === 2)).toBe(true)
   })

@@ -1,30 +1,39 @@
 # ─── Build stage ─────────────────────────────────────────────────────────────
-FROM oven/bun:1-alpine AS builder
+FROM oven/bun:1.5.0-alpine AS builder
 
 WORKDIR /app
 
 COPY package.json bun.lock ./
-RUN bun install --frozen-lockfile
+RUN --mount=type=cache,target=/root/.bun/install/cache bun install --frozen-lockfile
 
 COPY . .
 RUN bun run build
-RUN bun install --frozen-lockfile --production
+
+# Fresh install: --production on top of a full install leaves devDependencies in place.
+FROM oven/bun:1.5.0-alpine AS deps
+WORKDIR /app
+COPY package.json bun.lock ./
+RUN --mount=type=cache,target=/root/.bun/install/cache bun install --frozen-lockfile --production
 
 # ─── Production stage ────────────────────────────────────────────────────────
-FROM oven/bun:1-alpine AS production
+FROM oven/bun:1.5.0-alpine AS production
+# Passed by the release script. A local build shows "dev".
+ARG VERSION=dev
 
 LABEL org.opencontainers.image.title="OwnGains Server" \
       org.opencontainers.image.description="Optional backend for the OwnGains fitness app: accounts, workout sync, and real-time social features (friends, joint workouts, live spectating). REST + WebSocket API on MySQL/MariaDB." \
       org.opencontainers.image.source="https://github.com/Superak0s/OwnGains-Server" \
-      org.opencontainers.image.licenses="MIT"
+      org.opencontainers.image.licenses="MIT" \
+      org.opencontainers.image.version=$VERSION
 
 # mysql-client and age back `owngains backup` (dump, restore, encryption).
-RUN apk add --no-cache tini mysql-client age
+# The pinned base image lags Alpine security fixes, so take them at build time.
+RUN apk upgrade --no-cache && apk add --no-cache tini mysql-client age
 
 WORKDIR /app
 
 COPY package.json LICENSE THIRD_PARTY_NOTICES ./
-COPY --from=builder /app/node_modules ./node_modules
+COPY --from=deps /app/node_modules ./node_modules
 COPY --from=builder /app/dist ./dist
 
 RUN printf '#!/bin/sh\nexec bun /app/dist/owngains.js "$@"\n' > /usr/local/bin/owngains && chmod +x /usr/local/bin/owngains
@@ -43,6 +52,6 @@ ENV NODE_ENV=production
 # CREATE TABLE, migrations), during which the container would flap unhealthy.
 # The port comes from the container's env, so a PORT override doesn't turn the
 # container permanently unhealthy.
-HEALTHCHECK --interval=30s --timeout=3s --start-period=30s CMD bun -e "fetch('http://localhost:' + (process.env.PORT || 5000) + '/healthz').then(r => process.exit(r.status === 200 ? 0 : 1), () => process.exit(1))"
+HEALTHCHECK --interval=30s --timeout=3s --start-period=30s CMD wget -q -O /dev/null "http://localhost:${PORT:-5000}/healthz" || exit 1
 ENTRYPOINT ["/sbin/tini", "--"]
 CMD ["bun", "dist/server.js"]

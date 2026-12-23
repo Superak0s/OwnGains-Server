@@ -151,3 +151,44 @@ describe("programs model edges", () => {
     })
   })
 })
+
+describe("programs model, bug fixes", () => {
+  it("matches an exercise name the catalog holds under another accent", async () => {
+    const a = await internalId((await signup("progacc1")).user.id)
+    const b = await internalId((await signup("progacc2")).user.id)
+    const day = (name: string) => [{ dayNumber: 1, dayTitle: "D", split: { A: { exercises: [ex(name)] } } }]
+    await p.upsertProgram(a, plan(day("Café Squat Fix"), ["A"]), "a.csv")
+    await p.upsertProgram(b, plan(day("Cafe Squat Fix"), ["A"]), "b.csv")
+    const got = (await p.getProgramByUserId(b))!.programData.days[0].split.A.exercises[0]
+    expect(got.name.toLowerCase()).toContain("squat fix")
+  })
+
+  it("serves splits named like Object.prototype members", async () => {
+    const u = await internalId((await signup("progproto")).user.id)
+    const split = { constructor: { exercises: [ex("Row")] }, toString: { exercises: [ex("Dip")] } }
+    await p.upsertProgram(u, plan([{ dayNumber: 1, dayTitle: "D", split }], ["constructor", "toString"]), "p.csv")
+    const d = (await p.getProgramByUserId(u))!.programData.days[0]
+    expect(Object.keys(d.split)).toEqual(["constructor", "toString"])
+    expect(Object.values(d.split)[0].exercises[0].name).toBe("Row")
+  })
+
+  it("counts concurrent set changes and stops growth at the ceiling", async () => {
+    const u = await internalId((await signup("progsets")).user.id)
+    await p.upsertProgram(u, plan([{ dayNumber: 1, dayTitle: "D", split: { A: { exercises: [ex("Row")] } } }], ["A"]), "s.csv")
+    await Promise.all(Array.from({ length: 5 }, () => p.patchExerciseSets(u, 1, "A", 0, 1)))
+    expect((await p.patchExerciseSets(u, 1, "A", 0, 0)).newSetCount).toBe(7)
+    await expect(p.patchExerciseSets(u, 1, "A", 0, 94)).rejects.toThrow("out of range")
+    await expect(p.patchExerciseSets(u, 1, "A", 0, -8)).rejects.toThrow("fewer than 0")
+    expect((await p.patchExerciseSets(u, 1, "A", 0, 93)).newSetCount).toBe(100)
+  })
+
+  it("adds a trainer's machine list to the stored one", async () => {
+    const u = await internalId((await signup("progmach")).user.id)
+    await p.upsertProgram(u, plan([{ dayNumber: 1, dayTitle: "D", split: { A: { exercises: [ex("Row")] } } }], ["A"]), "m.csv")
+    await p.patchExerciseMachine(u, 1, "A", 0, { machines: ["Cable", "Smith"] })
+    await p.patchExerciseMachine(u, 1, "A", 0, { machines: [] }, true)
+    await p.patchExerciseMachine(u, 1, "A", 0, { machines: ["Rack"] }, true)
+    const got = (await p.getProgramByUserId(u))!.programData.days[0].split.A.exercises[0]
+    expect(got.machines).toEqual(["Cable", "Smith", "Rack"])
+  })
+})

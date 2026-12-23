@@ -4,6 +4,11 @@
 import { pool, parseMySQLDate, withTransaction } from "@/config/database.js"
 import type { RowDataPacket, ResultSetHeader } from "mysql2"
 import { AppError, NotFoundError } from "@/middleware/errorHandler.js"
+import { ACCEPTED_FRIENDSHIP_JOIN } from "@/features/social/friends/friends.model.js"
+
+// Every grant read below also requires the pair to still be friends, like the
+// other sharing reads. A grant created in a race with an unfriend or a block
+// then relays nothing.
 
 /** Largest single message, as base64 ciphertext. A compressed progress photo fits. */
 export const MAX_MESSAGE_CHARS = 3 * 1024 * 1024
@@ -94,6 +99,7 @@ export async function getRecipients(clientId: number): Promise<Recipient[]> {
        EXISTS (SELECT 1 FROM tracking_resend_requests r
          WHERE r.permission_id = sp.id AND r.device_key_id = k.id) AS resend
      FROM sharing_permissions sp
+     ${ACCEPTED_FRIENDSHIP_JOIN}
      JOIN users u ON u.id = sp.to_user_id
      LEFT JOIN trainer_device_keys k ON k.user_id = sp.to_user_id
      WHERE sp.from_user_id = ? AND sp.permission_type = 'tracking'
@@ -124,6 +130,7 @@ export async function storeMessage(clientId: number, m: OutgoingMessage): Promis
       `SELECT sp.id AS permissionId FROM trainer_device_keys k
        JOIN sharing_permissions sp ON sp.to_user_id = k.user_id
         AND sp.from_user_id = ? AND sp.permission_type = 'tracking'
+       ${ACCEPTED_FRIENDSHIP_JOIN}
        WHERE k.id = ? FOR UPDATE`,
       [clientId, m.keyId],
     )
@@ -179,6 +186,7 @@ export async function getPendingMessages(
      FROM tracking_messages m
      JOIN trainer_device_keys k ON k.id = m.device_key_id
      JOIN sharing_permissions sp ON sp.id = m.permission_id
+     ${ACCEPTED_FRIENDSHIP_JOIN}
      JOIN users u ON u.id = sp.from_user_id
      WHERE k.user_id = ? AND k.device_id = ?
      ORDER BY m.id LIMIT ${Math.trunc(limit)}`,
@@ -211,6 +219,7 @@ export async function requestResend(trainerId: number, deviceId: string, clientU
   // The caller's device and the client's tracking grant, bound to the params below.
   const target = `FROM trainer_device_keys k
      JOIN sharing_permissions sp ON sp.to_user_id = k.user_id AND sp.permission_type = 'tracking'
+     ${ACCEPTED_FRIENDSHIP_JOIN}
      JOIN users u ON u.id = sp.from_user_id AND u.uuid = ?
      WHERE k.user_id = ? AND k.device_id = ?`
   const params = [clientUuid, trainerId, deviceId]

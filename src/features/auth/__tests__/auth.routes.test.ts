@@ -459,6 +459,25 @@ describe("auth routes", () => {
     expect(rows[0]!.reporter_id).toBeNull()
   })
 
+  it("Clear All Data keeps the consent history behind the kept consent", async () => {
+    const c = await signup("wipeconsent")
+    const count = async () => {
+      const [rows] = await pool.query<RowDataPacket[]>(
+        "SELECT COUNT(*) AS n FROM consent_events ce JOIN users u ON u.id = ce.user_id WHERE u.uuid = ?",
+        [c.user.id],
+      )
+      return Number(rows[0]!.n)
+    }
+    const before = await count()
+    expect(before).toBeGreaterThan(0)
+    const wipe = await request(app)
+      .delete("/api/auth/account/data")
+      .set(auth(c.token))
+      .send({ confirmDelete: "DELETE_ALL_DATA", password: c.password })
+    expect(wipe.status).toBe(200)
+    expect(await count()).toBe(before)
+  })
+
   // getUserOwnedTables() discovers every table with a user column, so the two
   // tables that replaced hydration_settings/menstrual_settings/macros_goals and
   // the custom-measurement pair have to show up without anyone listing them.
@@ -509,6 +528,9 @@ describe("auth routes", () => {
 
     const bad = await request(app).put("/api/auth/profile").set(auth(h.token)).send({ heightCm: 400 })
     expect(bad.status).toBe(400)
+    // Number(true) is 1, which used to be stored as 1 cm.
+    const bool = await request(app).put("/api/auth/profile").set(auth(h.token)).send({ heightCm: true })
+    expect(bool.status).toBe(400)
 
     const ok = await request(app).put("/api/auth/profile").set(auth(h.token)).send({ heightCm: 182 })
     expect(ok.status).toBe(200)

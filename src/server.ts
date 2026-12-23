@@ -229,7 +229,7 @@ app.use("/api", limiter(60 * 1000, apiRateLimit))
 // synchronous JSON.parse CPU any account can buy with 2 MB bodies.
 // Requests whose declared body fits the ordinary 50kb parser (and GETs, e.g.
 // listing sharing permissions) aren't counted, since they cost what any other
-// request does. A body with no Content-Length (chunked) is counted.
+// request does. A chunked body (no Content-Length) is counted.
 const LARGE_BODY_THRESHOLD = 50 * 1024
 const largeBodyLimiter = limiter(
   FIFTEEN_MIN,
@@ -241,7 +241,9 @@ const largeBodyLimiter = limiter(
       if (skipLimiter(req)) return true
       if (["GET", "HEAD", "OPTIONS"].includes(req.method)) return true
       const len = req.headers["content-length"]
-      return len != null && Number(len) <= LARGE_BODY_THRESHOLD
+      // Neither header means no body at all (DELETE /api/sharing/permissions/:id).
+      if (len == null) return !req.headers["transfer-encoding"]
+      return Number(len) <= LARGE_BODY_THRESHOLD
     },
   },
 )
@@ -292,6 +294,7 @@ app.use((req: Request, _res: Response, next: NextFunction) => {
 // take one of the pool's 8 connections per hit. The Docker healthcheck polls
 // every 30s, so a few seconds of staleness costs nothing.
 let dbProbe: { at: number; ok: boolean } = { at: 0, ok: false }
+let dbProbeInFlight: Promise<void> | null = null
 const DB_PROBE_TTL_MS = 5_000
 
 // Set once shutdown() starts. /healthz then answers 503 so a load balancer or
@@ -311,14 +314,17 @@ app.get("/healthz", async (_req: Request, res: Response) => {
     res.status(503).json({ status: "DRAINING" })
     return
   }
+  // Concurrent checks after the TTL share one probe instead of each taking a
+  // pool connection, which on a stalled DB would queue behind real traffic.
   if (Date.now() - dbProbe.at > DB_PROBE_TTL_MS) {
-    let ok = true
-    try {
-      await pool.query("SELECT 1")
-    } catch {
-      ok = false
-    }
-    dbProbe = { at: Date.now(), ok }
+    dbProbeInFlight ??= pool
+      .query("SELECT 1")
+      .then(() => true, () => false)
+      .then((ok) => {
+        dbProbe = { at: Date.now(), ok }
+        dbProbeInFlight = null
+      })
+    await dbProbeInFlight
   }
   if (!dbProbe.ok) {
     res.status(503).json({ status: "DOWN" })

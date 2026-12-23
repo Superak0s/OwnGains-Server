@@ -104,6 +104,16 @@ describe("measurements routes", () => {
       .send({ keyName: "grip_kg", label: "Grip strength" })
     expect(dupe.status).toBe(409)
 
+    for (const body of [
+      { keyName: ["arr_kg"], label: "Array key" },
+      { keyName: "blank_kg", label: "   " },
+      { keyName: "long_kg", label: "x".repeat(256) },
+      { keyName: "unit_kg", label: "Unit", unit: { u: 1 } },
+    ]) {
+      const bad = await request(app).post(`${BASE}/definitions`).set(auth(u.token)).send(body)
+      expect(bad.status).toBe(400)
+    }
+
     const log = await request(app)
       .post(BASE)
       .set(auth(u.token))
@@ -228,5 +238,20 @@ describe("measurements routes", () => {
     expect(first.status).toBe(201)
     expect(replay.status).toBe(201)
     expect(replay.body.data.id).toBe(first.body.data.id)
+  })
+
+  it("sums two drinks logged at one instant in the grouped read", async () => {
+    const w = await signup("measw")
+    for (const ml of [250, 300]) {
+      const res = await request(app)
+        .post(BASE)
+        .set(auth(w.token))
+        .send({ values: { water_ml: ml }, measuredAt: "2026-02-01T08:00:00Z" })
+      expect(res.status).toBe(201)
+    }
+    const res = await request(app).get(`${BASE}?metrics=water_ml`).set(auth(w.token))
+    expect(res.status).toBe(200)
+    expect(res.body.data).toHaveLength(1)
+    expect(res.body.data[0].values.water_ml).toBe(550)
   })
 })

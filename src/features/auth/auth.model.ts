@@ -2,6 +2,7 @@ import jwt from "jsonwebtoken"
 import { createHash, randomBytes, randomUUID } from "node:crypto"
 import type { SignOptions } from "jsonwebtoken"
 import type { RowDataPacket, ResultSetHeader } from "mysql2"
+import type { PoolConnection } from "mysql2/promise"
 import type { AuthUser, ConsentInput } from "./user.types.js"
 import { ConflictError, NotFoundError } from "@/middleware/errorHandler.js"
 import { parseUuidParam, validateUsername } from "@/middleware/validation.js"
@@ -673,9 +674,10 @@ const hashRefreshToken = (token: string): string =>
 export async function issueRefreshToken(
   userId: number,
   familyId: string = randomUUID(),
+  db: Pick<PoolConnection, "execute"> = pool,
 ): Promise<string> {
   const token = randomBytes(32).toString("base64url")
-  await pool.execute(
+  await db.execute(
     `INSERT INTO refresh_tokens (user_id, token_hash, family_id, issued_at, expires_at)
      VALUES (?, ?, ?, NOW(), NOW() + INTERVAL ${REFRESH_TTL_DAYS} DAY)`,
     [userId, hashRefreshToken(token), familyId],
@@ -712,48 +714,56 @@ type RotateResult =
 export async function rotateRefreshToken(presented: string): Promise<RotateResult> {
   const hash = hashRefreshToken(presented)
 
-  const [claim] = await pool.execute<ResultSetHeader>(
-    `UPDATE refresh_tokens SET used_at = NOW()
-     WHERE token_hash = ? AND used_at IS NULL AND revoked_at IS NULL AND expires_at > NOW()`,
-    [hash],
-  )
+  return withTransaction(async (conn) => {
+    const [owners] = await conn.execute<
+      (RowDataPacket & { user_id: number; family_id: string })[]
+    >("SELECT user_id, family_id FROM refresh_tokens WHERE token_hash = ?", [hash])
+    const owner = owners[0]
+    if (!owner) return { ok: false, reused: false }
 
-  const [rows] = await pool.execute<
-    (RowDataPacket & {
-      user_id: number
-      user_uuid: string
-      family_id: string
-      used: number
-      token_version: number
-    })[]
-  >(
-    `SELECT rt.user_id, u.uuid AS user_uuid, rt.family_id, u.token_version,
-            rt.used_at IS NOT NULL AS used
-     FROM refresh_tokens rt JOIN users u ON u.id = rt.user_id
-     WHERE rt.token_hash = ? AND u.disabled_at IS NULL`,
-    [hash],
-  )
-  const row = rows[0]
-  if (!row) return { ok: false, reused: false }
-
-  if (claim.affectedRows === 0) {
-    // Revoked or expired is an ordinary dead token, while already-used is a replay.
-    if (!row.used) return { ok: false, reused: false }
-    await pool.execute(
-      "UPDATE refresh_tokens SET revoked_at = NOW() WHERE family_id = ? AND revoked_at IS NULL",
-      [row.family_id],
+    // Lock the user row before the token row, the order revokeAllSessions
+    // takes. A concurrent revoke then either commits first (and the claim
+    // below finds the token revoked) or waits and also revokes the token
+    // issued here. Run as separate autocommits, a password change racing a
+    // refresh could leave one fresh, unrevoked token behind.
+    const [users] = await conn.execute<
+      (RowDataPacket & { uuid: string; token_version: number })[]
+    >(
+      "SELECT uuid, token_version FROM users WHERE id = ? AND disabled_at IS NULL FOR UPDATE",
+      [owner.user_id],
     )
-    logger.warn("[AUDIT] refresh token reuse, session family revoked", { user: row.user_uuid })
-    return { ok: false, reused: true }
-  }
+    const user = users[0]
+    if (!user) return { ok: false, reused: false }
 
-  return {
-    ok: true,
-    userId: row.user_id,
-    userUuid: row.user_uuid,
-    tokenVersion: Number(row.token_version),
-    token: await issueRefreshToken(row.user_id, row.family_id),
-  }
+    const [claim] = await conn.execute<ResultSetHeader>(
+      `UPDATE refresh_tokens SET used_at = NOW()
+       WHERE token_hash = ? AND used_at IS NULL AND revoked_at IS NULL AND expires_at > NOW()`,
+      [hash],
+    )
+
+    if (claim.affectedRows === 0) {
+      // Revoked or expired is an ordinary dead token, while already-used is a replay.
+      const [rows] = await conn.execute<(RowDataPacket & { used: number })[]>(
+        "SELECT used_at IS NOT NULL AS used FROM refresh_tokens WHERE token_hash = ? FOR UPDATE",
+        [hash],
+      )
+      if (!rows[0]?.used) return { ok: false, reused: false }
+      await conn.execute(
+        "UPDATE refresh_tokens SET revoked_at = NOW() WHERE family_id = ? AND revoked_at IS NULL",
+        [owner.family_id],
+      )
+      logger.warn("[AUDIT] refresh token reuse, session family revoked", { user: user.uuid })
+      return { ok: false, reused: true }
+    }
+
+    return {
+      ok: true,
+      userId: owner.user_id,
+      userUuid: user.uuid,
+      tokenVersion: Number(user.token_version),
+      token: await issueRefreshToken(owner.user_id, owner.family_id, conn),
+    }
+  })
 }
 
 /**

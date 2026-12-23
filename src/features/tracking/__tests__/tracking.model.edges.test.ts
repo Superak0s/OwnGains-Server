@@ -157,6 +157,12 @@ describe("menstrual cycles", () => {
     await mc.logMenstrualCycle(fresh, new Date().toISOString())
     expect((await mc.getCycleStats(fresh)).currentPhase).toMatchObject({ phase: "menstruation", daysInPhase: 0 })
   })
+
+  it("has no phase while the last start is still tomorrow", async () => {
+    const early = await internalId((await signup("mcearly")).user.id)
+    await mc.logMenstrualCycle(early, new Date(Date.now() + 86_400_000).toISOString())
+    expect((await mc.getCycleStats(early)).currentPhase).toBeNull()
+  })
 })
 
 describe("soreness", () => {

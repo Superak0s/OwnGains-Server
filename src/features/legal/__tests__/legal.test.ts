@@ -32,10 +32,14 @@ describe("legal pages", () => {
 
 describe("legal page outages", () => {
   it("serves a stale copy past its hour, and 503s a page never fetched", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => new Response("down", { status: 502 })))
+    const down = vi.fn(async () => new Response("down", { status: 502 }))
+    vi.stubGlobal("fetch", down)
     vi.spyOn(Date, "now").mockReturnValue(Date.now() + 2 * 60 * 60 * 1000)
     try {
       expect((await request(app).get("/terms-of-service.html")).status).toBe(200)
+      // The failed refresh restarts the hour, so the next request doesn't retry.
+      expect((await request(app).get("/terms-of-service.html")).status).toBe(200)
+      expect(down).toHaveBeenCalledTimes(1)
     } finally {
       vi.restoreAllMocks()
     }

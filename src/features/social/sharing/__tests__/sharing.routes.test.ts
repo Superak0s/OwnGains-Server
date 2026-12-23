@@ -255,7 +255,8 @@ describe("sharing routes", () => {
     const notForYou = await request(app)
       .post(`/api/sharing/joint-sessions/invites/${inviteId}/accept`)
       .set(auth(noSessionUser.token))
-    expect(notForYou.status).toBe(403)
+    // 404 like a missing invite, so invite ids can't be probed.
+    expect(notForYou.status).toBe(404)
 
     const accept = await request(app)
       .post(`/api/sharing/joint-sessions/invites/${inviteId}/accept`)

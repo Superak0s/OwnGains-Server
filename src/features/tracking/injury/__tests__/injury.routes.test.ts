@@ -13,6 +13,14 @@ describe("injury routes", () => {
     const missing = await request(app).post("/api/tracking/injuries").set(auth(u.token)).send({})
     expect(missing.status).toBe(400)
 
+    for (const muscleGroup of [{ m: "back" }, "x".repeat(200)]) {
+      const bad = await request(app)
+        .post("/api/tracking/injuries")
+        .set(auth(u.token))
+        .send({ muscleGroup, injuryType: "strain", painLevel: 3 })
+      expect(bad.status).toBe(400)
+    }
+
     const ok = await request(app)
       .post("/api/tracking/injuries")
       .set(auth(u.token))

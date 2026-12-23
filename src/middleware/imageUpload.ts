@@ -100,14 +100,31 @@ export function tryAcquireDecodeSlot(): (() => void) | null {
 }
 
 /**
+ * Releases a claim once the route has answered, not when the client hangs up.
+ * `close` fires the moment the socket drops while the decode and the insert
+ * keep running, so releasing then let a client that disconnects right after
+ * its body start upload after upload, each decoding in parallel. Every path
+ * ends in res.end (the handler or errorHandler), even on a dead socket. The
+ * timer is only a backstop for a handler that never answers.
+ */
+function releaseOnAnswer(res: Response, release: () => void): void {
+  const end = res.end.bind(res) as (...args: unknown[]) => Response
+  res.end = ((...args: unknown[]) => {
+    release()
+    return end(...args)
+  }) as Response["end"]
+  res.once("close", () => setTimeout(release, 60_000).unref())
+}
+
+/**
  * Route middleware, mounted *after* multer, so the slot covers the decode and
  * the insert only. Claimed before the body, a client trickling its upload held
  * one of the two slots for the whole request timeout, and two accounts could
  * block every photo upload on the instance. The slot is held until the
- * response finishes or the socket closes, whichever comes first.
+ * route answers (see releaseOnAnswer).
  *
  * @param _req - Unused.
- * @param res - Gets `Retry-After: 5` when no slot is free. The slot is released on `finish` or `close`.
+ * @param res - Gets `Retry-After: 5` when no slot is free. The slot is released when the route answers.
  * @param next - Called once a slot is held.
  * @throws UploadBusyError when all slots are taken.
  */
@@ -117,8 +134,7 @@ export function uploadSlot(_req: Request, res: Response, next: NextFunction): vo
     res.set("Retry-After", "5")
     throw new UploadBusyError()
   }
-  res.once("finish", release)
-  res.once("close", release)
+  releaseOnAnswer(res, release)
   next()
 }
 
@@ -144,14 +160,13 @@ export function tryClaimUserUpload(userId: number): (() => void) | null {
  * `UPLOAD_IN_PROGRESS` before its body is read.
  *
  * @param req - Authenticated request.
- * @param res - The claim is released on `finish` or `close`.
+ * @param res - The claim is released when the route answers.
  * @param next - Called once the claim is held.
  */
 export function oneUploadPerUser(req: Request, res: Response, next: NextFunction): void {
   const release = tryClaimUserUpload(req.user!.id)
   if (!release)
     throw new AppError("Another photo upload is still in progress", 429, null, "UPLOAD_IN_PROGRESS")
-  res.once("finish", release)
-  res.once("close", release)
+  releaseOnAnswer(res, release)
   next()
 }

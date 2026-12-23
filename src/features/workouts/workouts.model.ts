@@ -1,6 +1,7 @@
 import { pool, formatDateForMySQL, parseMySQLDate, withTransaction } from "@/config/database.js"
 import type { Pool, PoolConnection } from "mysql2/promise"
 import type { RowDataPacket, ResultSetHeader } from "mysql2"
+import { logger } from "@/utils/logger.js"
 import {
   NotFoundError,
   ForbiddenError,
@@ -574,12 +575,23 @@ export async function updateSetTiming(
     const timesChanged = u.startTime !== undefined || u.endTime !== undefined
     try {
       await withTransaction(async (conn) => {
+        // Lock the workout before its sets, the order recordSetTiming takes.
+        // The reverse order deadlocked against a set being recorded.
+        await conn.execute(`SELECT id FROM workouts WHERE id = ? FOR UPDATE`, [sessionId])
         await conn.execute(
           `UPDATE workout_sets SET ${assignments.join(", ")} WHERE id = ?`,
           params,
         )
         // This set's start moves its own rest, and its end moves the next set's.
         if (timesChanged) await recomputeRestTimes(conn, sessionId)
+        // Same rule as recordSetTiming: no set sits after its workout's end.
+        if (u.endTime !== undefined)
+          await conn.execute(
+            `UPDATE workouts SET end_time = GREATEST(end_time, ?),
+               total_duration = TIMESTAMPDIFF(SECOND, start_time, end_time)
+             WHERE id = ? AND end_time IS NOT NULL`,
+            [formatDateForMySQL(u.endTime), sessionId],
+          )
       })
     } catch (err) {
       // ck_ws_times: an end before the start is a bad request, not a 500.
@@ -615,7 +627,7 @@ async function setAssignments(
       "exercise_id",
       await findOrCreateExercise(
         userId,
-        u.exerciseName,
+        u.exerciseName.trim(),
         u.primaryMuscles ?? [],
         u.secondaryMuscles ?? [],
       ),
@@ -653,13 +665,15 @@ export async function deleteSetByIndex(
   exerciseName: string,
   setIndex: number,
 ): Promise<number> {
-  const [owned] = await pool.execute<RowDataPacket[]>(
-    `SELECT id FROM workouts WHERE id = ? AND user_id = ?`,
-    [sessionId, userId],
-  )
-  if (!owned.length) throw new ForbiddenError("Session not found or unauthorized", "SESSION_NOT_FOUND")
-
   return withTransaction(async (connection) => {
+    // Locks the workout before its sets, the order recordSetTiming takes. The
+    // reverse order deadlocked against a set being recorded.
+    const [owned] = await connection.execute<RowDataPacket[]>(
+      `SELECT id FROM workouts WHERE id = ? AND user_id = ? FOR UPDATE`,
+      [sessionId, userId],
+    )
+    if (!owned.length) throw new ForbiddenError("Session not found or unauthorized", "SESSION_NOT_FOUND")
+
     // Same (exercise, index) can legitimately appear twice: a set re-logged
     // after a failed sync. The most recent row is the one the user just saw.
     const [matches] = await connection.execute<RowDataPacket[]>(
@@ -670,9 +684,13 @@ export async function deleteSetByIndex(
     )
     if (!matches.length) return 0
 
-    await connection.execute(`DELETE FROM workout_sets WHERE id = ?`, [
-      matches[0].id,
-    ])
+    const [deleted] = await connection.execute<ResultSetHeader>(
+      `DELETE FROM workout_sets WHERE id = ?`,
+      [matches[0].id],
+    )
+    // A concurrent delete of the same set got there first. Counting it again
+    // would take completed_sets down twice.
+    if (deleted.affectedRows === 0) return 0
     // The set after it rested since the one before it now.
     await recomputeRestTimes(connection, sessionId)
     // completed_sets is the stored count getSessionHistory reports instead of
@@ -742,6 +760,7 @@ export async function endSession(
   userId: number,
   endTime: Timestamp | null = null,
   note?: string | null,
+  noteOnEnded = false,
 ): Promise<{ session: Session; alreadyEnded: boolean }> {
   const ts = formatDateForMySQL(endTime ?? new Date())
   // Scoped by user_id like every other statement in this file, rather than
@@ -762,6 +781,14 @@ export async function endSession(
       "Session end time cannot be before its start time",
     )
   }
+  // The cleanup job may have ended it while the app was offline, and the
+  // closing note arrives only through this call. Kept when the workout has no
+  // note yet, so a replayed end never overwrites one edited since.
+  if (updated.affectedRows === 0 && noteOnEnded && typeof note === "string")
+    await pool.execute(
+      "UPDATE workouts SET note = ? WHERE id = ? AND user_id = ? AND note IS NULL",
+      [note, sessionId, userId],
+    )
   const [rows] = await pool.execute<WorkoutRow[]>(
     `SELECT ${WORKOUT_COLS} ${WORKOUT_FROM} WHERE w.id = ? AND w.user_id = ?`,
     [sessionId, userId],
@@ -1231,7 +1258,16 @@ export async function endStaleSessions(
     try {
       const ended: EndedWorkout[] = []
       for (let i = 0; i < STALE_MAX_BATCHES; i++) {
-        const batch = await endStaleBatch(connection, thresholdMinutes)
+        let batch: Awaited<ReturnType<typeof endStaleBatch>>
+        try {
+          batch = await endStaleBatch(connection, thresholdMinutes)
+        } catch (err) {
+          // Earlier batches are committed, so their owners still need the
+          // event. Without any ended yet the caller logs it as a failed run.
+          if (!ended.length) throw err
+          logger.warn("[SESSION_CLEANUP] Batch failed, next sweep retries:", (err as Error).message)
+          break
+        }
         ended.push(...batch.ended)
         if (batch.candidates < STALE_BATCH) break
       }

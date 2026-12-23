@@ -19,8 +19,9 @@ app.use(helmet())
 
 const skipUnderTests = () => !!process.env.VITEST
 
+// /skins too: each page view is a DB read, and it was the one unlimited one.
 app.use(
-  "/api",
+  ["/api", "/skins"],
   rateLimit({
     windowMs: 60_000,
     limit: 120,

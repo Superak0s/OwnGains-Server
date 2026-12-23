@@ -103,7 +103,7 @@ const FOLLOW_UP_STATUSES: FollowUpStatus[] = [
   "recovered",
 ]
 
-function requireMuscleGroup(value: unknown): string {
+export function requireMuscleGroup(value: unknown): string {
   const muscle = String(value ?? "").trim()
   const ok =
     VALID_MUSCLES.includes(muscle as MuscleGroup) ||

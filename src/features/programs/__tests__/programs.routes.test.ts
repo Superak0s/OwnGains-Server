@@ -81,6 +81,13 @@ describe("programs routes", () => {
     expect(add.status).toBe(200)
     expect(add.body.exercise.name).toBe("Overhead Press")
 
+    // 0 sets is a valid target, not a missing field.
+    const zero = await request(app)
+      .patch("/api/program/exercise/add")
+      .set(auth(u.token))
+      .send({ dayNumber: 1, split: "push", exercise: { name: "Face Pull", sets: 0 } })
+    expect(zero.status).toBe(200)
+
     const setsBad = await request(app)
       .patch("/api/program/exercise/sets")
       .set(auth(u.token))

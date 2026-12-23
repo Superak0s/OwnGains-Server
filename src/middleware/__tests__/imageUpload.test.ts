@@ -36,3 +36,18 @@ describe("assertImageUpload", () => {
     )
   })
 })
+
+describe("uploadSlot", () => {
+  it("keeps the slot through a client hang-up until the route answers", async () => {
+    const { uploadSlot, decodesInUse } = await import("../imageUpload.js")
+    const { EventEmitter } = await import("node:events")
+    const res = Object.assign(new EventEmitter(), { end: () => res, set: () => res }) as never as import("express").Response
+    const before = decodesInUse()
+    uploadSlot({} as never, res, () => {})
+    expect(decodesInUse()).toBe(before + 1)
+    res.emit("close")
+    expect(decodesInUse()).toBe(before + 1)
+    res.end()
+    expect(decodesInUse()).toBe(before)
+  })
+})

@@ -41,6 +41,29 @@ describe("signin throttle and collation", () => {
     expect(res.body.code).toBe("AUTH_THROTTLED")
   })
 
+  it("lets at most the free allowance plus one through a parallel burst", async () => {
+    const a = await signup("burst")
+    const results = await Promise.all(
+      Array.from({ length: 20 }, () =>
+        request(app).post("/api/auth/signin").send({ username: a.username, password: "WrongPass12" }),
+      ),
+    )
+    const checked = results.filter((r) => r.status === 401).length
+    expect(checked).toBeLessThanOrEqual(6)
+    expect(results.filter((r) => r.status === 429).length).toBe(20 - checked)
+  })
+
+  it("clears the count on a correct password", async () => {
+    const a = await signup("burstok")
+    for (let i = 0; i < 5; i++)
+      await request(app).post("/api/auth/signin").send({ username: a.username, password: "WrongPass12" })
+    expect((await request(app).post("/api/auth/signin").send({ username: a.username, password: a.password })).status).toBe(200)
+    for (let i = 0; i < 5; i++)
+      expect(
+        (await request(app).post("/api/auth/signin").send({ username: a.username, password: "WrongPass12" })).status,
+      ).toBe(401)
+  })
+
   it("locks an unknown name's spellings the same way", async () => {
     for (let i = 0; i < 6; i++) await recordFailure("signin", "ghost_coll")
     await expect(assertNotThrottled("signin", "GHÓST_coll")).rejects.toBeInstanceOf(ThrottledError)

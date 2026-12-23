@@ -4,6 +4,7 @@ import { pool } from "@/config/database.js"
 import type { RowDataPacket, ResultSetHeader } from "mysql2"
 import { ValidationError, NotFoundError } from "@/middleware/errorHandler.js"
 import { requireOptionalNote } from "@/middleware/validation.js"
+import { requireMuscleGroup } from "../soreness/soreness.model.js"
 
 // Aliased to camelCase in SQL, so the query result is already the wire shape.
 interface MuscleNote extends RowDataPacket {
@@ -31,18 +32,16 @@ function requireContent(content: unknown): string {
  * @param muscleGroup - Muscle group the note is about.
  * @param content - Note text.
  * @returns The stored note.
- * @throws ValidationError when the muscle group is missing.
+ * @throws ValidationError when the muscle group is missing or malformed.
  */
 export async function createNote(
   userId: number,
   muscleGroup: string,
   content: string,
 ): Promise<MuscleNote> {
-  if (!muscleGroup) throw new ValidationError("Muscle group is required")
-
   const [result] = await pool.execute<ResultSetHeader>(
     `INSERT INTO muscle_notes (user_id, muscle_group, content) VALUES (?, ?, ?)`,
-    [userId, muscleGroup, requireContent(content)],
+    [userId, requireMuscleGroup(muscleGroup), requireContent(content)],
   )
   return getNoteById(userId, result.insertId)
 }

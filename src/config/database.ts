@@ -178,7 +178,10 @@ export function formatDateForMySQL(date: string | Date): string {
   const d = date instanceof Date ? date : new Date(date)
   // toISOString throws RangeError on an invalid date: an unvalidated client
   // timestamp used to reach the error handler as a 500 for what is a 400.
-  if (Number.isNaN(d.getTime()))
+  // DATETIME holds years 1000 to 9999. Outside that, toISOString gives a signed
+  // six-digit year that MariaDB refuses (1292), another 500 for a 400.
+  const year = d.getUTCFullYear()
+  if (Number.isNaN(d.getTime()) || year < 1000 || year > 9999)
     throw new ValidationError(`Invalid timestamp: ${String(date)}`)
   return d.toISOString().slice(0, 19).replace("T", " ")
 }

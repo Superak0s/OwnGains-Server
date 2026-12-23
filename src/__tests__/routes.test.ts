@@ -40,6 +40,8 @@ describe("app-level routes", () => {
     expect(res.status).toBe(410)
     expect(res.body).toMatchObject({ code: "FEATURE_DISABLED", feature: "messages" })
     expect((await request(gated).put("/api/push/token")).status).toBe(410)
+    // Sign-out unregistration still reaches the router (400 for a missing token, not 410).
+    expect((await request(gated).delete("/api/push/token")).status).not.toBe(410)
     expect((await request(gated).get("/api/sessions")).status).toBe(401)
   })
 

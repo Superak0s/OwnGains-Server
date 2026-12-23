@@ -121,7 +121,14 @@ export function registerRoutes(app: Application): void {
   app.use("/api/schedule", scheduleRoutes)
   if (disabledFeatures.includes("messages")) {
     app.use("/api/messages", refuseDisabled("messages"))
-    app.use("/api/push", refuseDisabled("messages"))
+    // Unregistering a device on sign-out keeps working, as below: pushes that
+    // aren't messages (a trainer's plan change) still go to registered devices.
+    app.use(
+      "/api/push",
+      (req: Request, res: Response, next: NextFunction) =>
+        req.method === "DELETE" ? next() : refuseDisabled("messages")(req, res),
+      pushRoutes,
+    )
   } else {
     const whilePushWorks = (req: Request, res: Response, next: NextFunction) =>
       // Unregistering a device on sign-out keeps working, so no token outlives its session.

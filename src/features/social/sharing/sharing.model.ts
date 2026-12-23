@@ -90,7 +90,7 @@ const INVITE_TTL_SECONDS = 120
 /** Largest program snapshot a `program` grant may include (serialised JSON). */
 export const MAX_PAYLOAD_BYTES = 256 * 1024
 /** Grants one user may hold out to others, all types together. */
-const MAX_GRANTS_PER_USER = 300
+export const MAX_GRANTS_PER_USER = 300
 /** Of those, how many may be `program` grants, i.e. have a payload. */
 const MAX_PROGRAM_GRANTS_PER_USER = 25
 
@@ -642,6 +642,16 @@ export async function updateParticipantProgress(
   const exerciseIndex = cleanIndex(progress.exerciseIndex)
   const setIndex = cleanIndex(progress.setIndex)
   const readyForNext = !!progress.readyForNext
+  // Same leniency for the names: a wrong shape is dropped rather than stored
+  // and relayed to the partner, whose app reads a string array.
+  const isName = (v: unknown): v is string => typeof v === "string" && v.length <= 255
+  const exerciseNames =
+    Array.isArray(progress.exerciseNames) &&
+    progress.exerciseNames.length <= 200 &&
+    progress.exerciseNames.every(isName)
+      ? progress.exerciseNames
+      : undefined
+  const exerciseName = isName(progress.exerciseName) ? progress.exerciseName : undefined
   const assignments = [
     "exercise_index = ?",
     "set_index = ?",
@@ -655,15 +665,22 @@ export async function updateParticipantProgress(
 
   // A client that knows the whole day's list sends exerciseNames. One that only
   // knows what it is doing right now sends exerciseName, which is stored in its own
-  // slot (JSON_SET appends when the index is past the end).
-  if (progress.exerciseNames) {
+  // slot. JSON_SET appends when the index is past the end, which put the name
+  // at the wrong index, so the list is padded with nulls up to it first. Past
+  // the 200-name cap the name is dropped, which also bounds the padding.
+  if (exerciseNames) {
     assignments.push("exercise_names = JSON_EXTRACT(?, '$')")
-    params.push(JSON.stringify(progress.exerciseNames))
-  } else if (progress.exerciseName) {
+    params.push(JSON.stringify(exerciseNames))
+  } else if (exerciseName && exerciseIndex < 200) {
     assignments.push(
-      "exercise_names = JSON_SET(exercise_names, CONCAT('$[', ?, ']'), ?)",
+      `exercise_names = JSON_SET(
+         IF(JSON_LENGTH(exercise_names) < ?,
+            JSON_MERGE_PRESERVE(exercise_names,
+              CONCAT('[', REPEAT('null,', ? - JSON_LENGTH(exercise_names) - 1), 'null]')),
+            exercise_names),
+         CONCAT('$[', ?, ']'), ?)`,
     )
-    params.push(exerciseIndex, progress.exerciseName)
+    params.push(exerciseIndex, exerciseIndex, exerciseIndex, exerciseName)
   }
 
   // The status join is the one authorization gate both progress paths share
@@ -684,10 +701,10 @@ export async function updateParticipantProgress(
     exerciseIndex,
     setIndex,
     readyForNext,
-    exerciseName: progress.exerciseNames
-      ? (progress.exerciseNames[exerciseIndex] ?? null)
-      : (progress.exerciseName ?? null),
-    exerciseNames: progress.exerciseNames ?? null,
+    exerciseName: exerciseNames
+      ? (exerciseNames[exerciseIndex] ?? null)
+      : (exerciseName ?? null),
+    exerciseNames: exerciseNames ?? null,
   }
 }
 
@@ -712,10 +729,13 @@ export async function endJointSession(
     [jointSessionId, userId],
   )
   if (!rows[0]) throw new NotFoundError("Joint session participant")
-  await pool.execute(`UPDATE joint_sessions SET status = 'ended' WHERE id = ?`, [
-    jointSessionId,
-  ])
-  return { partnerId: rows[0].partnerId }
+  const [ended] = await pool.execute<ResultSetHeader>(
+    `UPDATE joint_sessions SET status = 'ended' WHERE id = ? AND status = 'active'`,
+    [jointSessionId],
+  )
+  // Already ended (both sides leaving, a retry): the partner was told the
+  // first time, so there is no one to notify again.
+  return { partnerId: ended.affectedRows ? rows[0].partnerId : null }
 }
 
 interface ActiveSessionStatus {

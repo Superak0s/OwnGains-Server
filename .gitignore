@@ -37,6 +37,8 @@ coverage/
 !/README.md
 !/CHANGELOG.md
 !/CLAUDE.md
+!/src/marketplace/CLAUDE.md
+!/scripts/CLAUDE.md
 !/src/migrations/README.md
 !/.claude/**/*.md
 !/.github/**/*.md

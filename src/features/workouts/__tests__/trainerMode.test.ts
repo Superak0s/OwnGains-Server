@@ -7,6 +7,7 @@ import WebSocket from "ws"
 import { app, signup, auth } from "../../../tests/helpers.js"
 import { createWsServer } from "../../../ws/wsServer.js"
 import { pool } from "@/config/database.js"
+import type { RowDataPacket } from "mysql2/promise"
 
 interface Signup {
   username: string
@@ -371,6 +372,24 @@ describe("trainer mode WS events", () => {
     expect(trainerReceived.traineeId).toBe(trainee.user.id)
     expect(trainerReceived.trainerId).toBe(trainer.user.id)
     expect(trainerReceived.sessionId).toBe(sessionId)
+  })
+
+  it("a trainer's set never overwrites the trainee's own muscle labels", async () => {
+    const t = new Date().toISOString()
+    const set = (token: string, setIndex: number, primaryMuscles: string[], asTrainer: boolean) => {
+      const r = request(app).post(`/api/sessions/${sessionId}/set`).set(auth(token))
+      if (asTrainer) r.set("X-Trainee-Id", String(trainee.user.id))
+      return r.send({ exerciseName: "Label Curl", setIndex, startTime: t, endTime: t, primaryMuscles })
+    }
+    expect((await set(trainee.token, 0, ["Biceps"], false)).status).toBe(200)
+    expect((await set(trainer.token, 1, ["Chest"], true)).status).toBe(200)
+    const [rows] = await pool.execute<RowDataPacket[]>(
+      `SELECT uem.primary_muscles AS p FROM user_exercise_muscles uem
+       JOIN exercises e ON e.id = uem.exercise_id JOIN users u ON u.id = uem.user_id
+       WHERE e.name = 'Label Curl' AND u.uuid = ?`,
+      [trainee.user.id],
+    )
+    expect(JSON.stringify(rows[0]!.p)).toContain("Biceps")
   })
 
   it("trainer_session_started / trainer_session_ended → both sides", async () => {

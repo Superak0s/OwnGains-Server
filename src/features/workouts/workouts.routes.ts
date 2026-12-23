@@ -153,6 +153,10 @@ router.post("/rename-exercise", denyTrainer, validateSetTiming, async (req: Requ
   }
   if (newName !== undefined && (typeof newName !== "string" || !newName.trim()))
     throw new ValidationError("newName must be a non-empty string")
+  // exercises.name is VARCHAR(255) (MAX_LENGTHS.exerciseName in validation.ts):
+  // a longer name reached the INSERT as a 500.
+  if (typeof newName === "string" && newName.trim().length > 255)
+    throw new ValidationError("exerciseName must not exceed 255 characters")
 
   const updatedCount = await renameExerciseInHistory(
     userId,
@@ -201,8 +205,10 @@ router.post("/:sessionId/set", idempotent, validateRequired(["exerciseName", "se
       note: note || null,
       isWarmup: isWarmup || false,
       drops,
-      primaryMuscles: primaryMuscles ?? [],
-      secondaryMuscles: secondaryMuscles ?? [],
+      // The labels are saved as the owner's own. A trainer's device sends its
+      // own labels, which must not overwrite the trainee's.
+      primaryMuscles: req.trainer ? [] : (primaryMuscles ?? []),
+      secondaryMuscles: req.trainer ? [] : (secondaryMuscles ?? []),
       machineName: machineName || null,
       rir: rir ?? null,
     },
@@ -270,7 +276,11 @@ router.patch("/:sessionId/sets/:setId", validateSetTiming, async (req: Request, 
 
   // Trainer mode may correct a set in the workout being run, not rewrite the
   // trainee's finished history, which remains the trainee's own call.
-  const timing = await updateSetTiming(sessionId, setId, userId, req.body, {
+  // Same rule as POST set: a trainer's labels never become the trainee's own.
+  const updates = req.trainer
+    ? { ...req.body, primaryMuscles: undefined, secondaryMuscles: undefined }
+    : req.body
+  const timing = await updateSetTiming(sessionId, setId, userId, updates, {
     openWorkoutOnly: !!req.trainer,
   })
 
@@ -336,7 +346,7 @@ router.delete("/:sessionId/sets", denyTrainer, async (req: Request, res: Respons
   const deletedCount = await deleteSetByIndex(
     sessionId,
     userId,
-    exerciseName,
+    exerciseName.trim(),
     setIndex,
   )
   if (deletedCount) void pushWatchProgress(req.user!, sessionId)
@@ -358,6 +368,8 @@ router.post("/:sessionId/end", idempotent, async (req: Request, res: Response) =
     userId,
     parseBackdatedTimestamp(req.body?.endTime || null, "endTime"),
     parseWorkoutNote(req.body?.note),
+    // A trainer may only change the note of a workout in progress.
+    !req.trainer,
   )
 
   if (!alreadyEnded) {

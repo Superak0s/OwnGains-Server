@@ -32,6 +32,18 @@ describe("push routes", () => {
     expect((await request(app).put("/api/push/token").send({ token: "dev-1" })).status).toBe(401)
   })
 
+  it("keeps at most 10 devices per user, dropping the oldest", async () => {
+    const a = await signup("pushcap")
+    for (let i = 0; i < 12; i++) {
+      await request(app).put("/api/push/token").set(auth(a.token)).send({ token: `cap-${i}` })
+    }
+    const [rows] = await pool.execute<RowDataPacket[]>("SELECT token FROM push_tokens WHERE user_id = ?", [
+      await internalId(a.user.id),
+    ])
+    expect(rows).toHaveLength(10)
+    expect(rows.map((r) => r.token)).toContain("cap-11")
+  })
+
   it("drops the tokens with the account", async () => {
     const a = await signup("pushc")
     await request(app).put("/api/push/token").set(auth(a.token)).send({ token: "dev-2" })

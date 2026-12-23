@@ -28,6 +28,7 @@ describe("schedule routes", () => {
 
     expect((await request(app).post("/api/schedule").set(auth(me.token)).send({ startAt: start })).status).toBe(400)
     expect((await request(app).post("/api/schedule").set(auth(me.token)).send({ title: "Legs", startAt: "soon" })).status).toBe(400)
+    expect((await request(app).post("/api/schedule").set(auth(me.token)).send({ title: "Legs", startAt: "+010000-01-01T00:00:00Z" })).status).toBe(400)
     expect(
       (await request(app).post("/api/schedule").set(auth(me.token)).send({ title: "Legs", startAt: start, durationMin: 2 })).status,
     ).toBe(400)

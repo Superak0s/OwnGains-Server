@@ -52,6 +52,22 @@ const CANCEL_COOLDOWN_MINUTES = 60
 const CANNOT_REQUEST = "Cannot send a friend request to this user"
 
 /**
+ * Whether `fromUserId` is still waiting out a declined or cancelled request to
+ * `toUserId`. Trainer requests share it, so a declined friend request can't be
+ * re-sent as a trainer request, nor a declined trainer request at once again.
+ */
+export async function inRequestCooldown(fromUserId: number, toUserId: number): Promise<boolean> {
+  const [cooldown] = await pool.execute<RowDataPacket[]>(
+    `SELECT 1 FROM friend_request_cooldowns
+     WHERE requester_id = ? AND recipient_id = ?
+       AND ((kind = 'declined' AND created_at > NOW() - INTERVAL ${DECLINE_COOLDOWN_DAYS} DAY)
+         OR (kind = 'cancelled' AND created_at > NOW() - INTERVAL ${CANCEL_COOLDOWN_MINUTES} MINUTE))`,
+    [fromUserId, toUserId],
+  )
+  return cooldown.length > 0
+}
+
+/**
  * One row per pair, stored canonically: user_id = LEAST(a,b),
  * friend_id = GREATEST(a,b), with requested_by carrying the direction. That
  * makes uq_friendship the mutual-exclusion primitive: two simultaneous A→B and
@@ -73,14 +89,7 @@ export async function sendFriendRequest(
   // the other user from.
   if (blocks.length) throw new ForbiddenError(CANNOT_REQUEST)
 
-  const [cooldown] = await pool.execute<RowDataPacket[]>(
-    `SELECT 1 FROM friend_request_cooldowns
-     WHERE requester_id = ? AND recipient_id = ?
-       AND ((kind = 'declined' AND created_at > NOW() - INTERVAL ${DECLINE_COOLDOWN_DAYS} DAY)
-         OR (kind = 'cancelled' AND created_at > NOW() - INTERVAL ${CANCEL_COOLDOWN_MINUTES} MINUTE))`,
-    [fromUserId, toUserId],
-  )
-  if (cooldown.length) throw new ForbiddenError(CANNOT_REQUEST)
+  if (await inRequestCooldown(fromUserId, toUserId)) throw new ForbiddenError(CANNOT_REQUEST)
 
   // Counted before the insert, so two racing requests can overshoot by one,
   // harmless for a spam cap.

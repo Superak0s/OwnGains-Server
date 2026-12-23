@@ -9,6 +9,7 @@ import {
 } from "@/middleware/errorHandler.js"
 import { requireOptionalNote } from "@/middleware/validation.js"
 import { listFilterWhere, type ListFilter } from "../listFilter.js"
+import { requireMuscleGroup } from "../soreness/soreness.model.js"
 
 type InjuryType =
   | "strain"
@@ -94,7 +95,7 @@ export async function logInjury(
      VALUES (?, ?, ?, ?, ?, ?)`,
     [
       userId,
-      muscleGroup,
+      requireMuscleGroup(muscleGroup),
       injuryType,
       painLevel,
       formatDateForMySQL(startDate || new Date()),

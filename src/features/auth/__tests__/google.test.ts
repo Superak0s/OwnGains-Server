@@ -6,6 +6,8 @@ import request from "supertest"
 vi.mock("google-auth-library", () => ({
   OAuth2Client: class {
     async verifyIdToken({ idToken, audience }: { idToken: string; audience: string }) {
+      if (idToken === "certs-down")
+        throw new Error("Failed to retrieve verification certificates: ECONNRESET")
       const payload = JSON.parse(idToken)
       if (payload.aud !== audience) throw new Error("Wrong recipient")
       return { getPayload: () => payload }
@@ -49,6 +51,12 @@ describe("POST /api/auth/google", () => {
     expect(res.body.user.hasPassword).toBe(false)
     expect(res.body.user.termsVersion).toBe("test")
     expect(res.body.user.username).toMatch(/^[A-Za-z0-9_]{3,20}$/)
+  })
+
+  it("answers 503, not an invalid token, when Google's certs can't be fetched", async () => {
+    const res = await google("certs-down")
+    expect(res.status).toBe(503)
+    expect(res.body.code).toBe("GOOGLE_UNAVAILABLE")
   })
 
   it("signs in an existing sub", async () => {

@@ -31,6 +31,9 @@ beforeEach(() => {
   delete process.env.FAKE_AGE_FAIL
 })
 
+/** The name createBackup gives a backup taken `days` ago. */
+const nameAt = (days: number) =>
+  `owngains-${new Date(Date.now() - days * 86_400_000).toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15)}.sql.gz`
 const old = (name: string, days: number) => {
   const path = join(dir, name)
   writeFileSync(path, "x")
@@ -38,6 +41,8 @@ const old = (name: string, days: number) => {
   utimesSync(path, t, t)
   return path
 }
+const OLD = nameAt(40)
+const NEWER = nameAt(1)
 
 describe("backup", () => {
   it("writes, verifies and restores a plain backup, keeping tombstones additive", async () => {
@@ -122,20 +127,21 @@ describe("backup", () => {
     await expect(resolveBackup("latest")).rejects.toThrow("No backups")
     process.env.BACKUP_DIR = dir
 
-    old("owngains-20200101-000000.sql.gz", 40)
-    const newer = old("owngains-20200102-000000.sql.gz", 1)
+    // mtime says fresh, the name says 40 days: the name wins.
+    old(OLD, 0)
+    const newer = old(NEWER, 1)
     writeFileSync(join(dir, "notes.txt"), "ignored")
 
     expect((await listBackups()).map((b) => b.name)).toEqual([
-      "owngains-20200102-000000.sql.gz",
-      "owngains-20200101-000000.sql.gz",
+      NEWER,
+      OLD,
     ])
     expect(await resolveBackup("latest")).toBe(newer)
     expect(await resolveBackup(newer)).toBe(newer)
-    expect(await resolveBackup("owngains-20200102-000000.sql.gz")).toBe(newer)
+    expect(await resolveBackup(NEWER)).toBe(newer)
     await expect(resolveBackup("nope.sql.gz")).rejects.toThrow("Backup not found")
 
-    expect(await pruneBackups()).toEqual(["owngains-20200101-000000.sql.gz"])
+    expect(await pruneBackups()).toEqual([OLD])
     expect((await listBackups()).length).toBe(1)
   })
 })
@@ -144,10 +150,10 @@ describe("owngains backup CLI", () => {
   it("create, list, verify and restore", async () => {
     expect((await runCli(["backup", "list"])).out).toContain("No backups in")
 
-    old("owngains-20200101-000000.sql.gz", 40)
+    old(OLD, 40)
     const created = await runCli(["backup", "create"])
     expect(created.code).toBe(0)
-    expect(created.out).toContain("pruned owngains-20200101-000000.sql.gz")
+    expect(created.out).toContain(`pruned ${OLD}`)
     expect((await runCli(["backup", "create"])).out).not.toContain("pruned")
 
     expect((await runCli(["backup", "list"])).out).toMatch(/- owngains-.* MB/)
@@ -175,14 +181,14 @@ describe("owngains backup CLI", () => {
   })
 
   it("prune fails loudly when nothing is left", async () => {
-    old("owngains-20200102-000000.sql.gz", 1)
+    old(NEWER, 1)
     expect(await runCli(["backup", "prune"])).toEqual({ code: 0, out: "Nothing to prune" })
 
     process.env.BACKUP_RETENTION_DAYS = "1"
     try {
       const r = await runCli(["backup", "prune"])
       expect(r.code).toBe(1)
-      expect(r.out).toContain("Deleted owngains-20200102-000000.sql.gz")
+      expect(r.out).toContain(`Deleted ${NEWER}`)
       expect(r.out).toContain("No backups left")
     } finally {
       delete process.env.BACKUP_RETENTION_DAYS

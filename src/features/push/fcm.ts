@@ -79,7 +79,11 @@ export async function sendPush(userId: number, push: Push): Promise<void> {
     try {
       accessToken = (await jwt.getAccessToken()).token
     } catch (err) {
-      markBroken((err as Error).message)
+      const reason = (err as Error).message
+      // google-auth-library prefixes the OAuth error code ("invalid_grant: ...").
+      // Only a refused key turns push off. A network blip or a Google 5xx only loses this push.
+      if (/^invalid_(grant|client)\b/.test(reason)) markBroken(reason)
+      else logger.warn(`FCM access token failed: ${reason}`)
       return
     }
     await Promise.all(
@@ -96,10 +100,21 @@ export async function sendPush(userId: number, push: Push): Promise<void> {
             },
           }),
         })
+        // A status here is about this one token: the key itself already passed
+        // getAccessToken above, so it never turns push off for everyone.
         // 404 UNREGISTERED: the app was uninstalled or the token rotated.
-        if (res.status === 404) await forgetToken(token)
-        else if (res.status === 401 || res.status === 403) markBroken(`HTTP ${res.status}`)
-        else if (!res.ok) logger.warn(`FCM push failed: HTTP ${res.status}`)
+        // 403 SENDER_ID_MISMATCH: the token belongs to another Firebase project.
+        // 400 naming the registration token: the token is malformed.
+        // Any other 403 (PERMISSION_DENIED) is a project setup problem, so the token is kept.
+        if (res.ok) return
+        const text = await res.text()
+        if (
+          (res.status === 404 && text.includes("UNREGISTERED")) ||
+          (res.status === 403 && text.includes("SENDER_ID_MISMATCH")) ||
+          (res.status === 400 && /registration token/i.test(text))
+        )
+          await forgetToken(token)
+        else logger.warn(`FCM push failed: HTTP ${res.status} ${text.slice(0, 200)}`)
       }),
     )
   } catch (err) {

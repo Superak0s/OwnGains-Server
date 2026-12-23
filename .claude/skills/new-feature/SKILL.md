@@ -103,6 +103,11 @@ export default router
   `try`/`catch` + `next(err)` wrapper.
 - Static paths are declared before dynamic `/:id` routes.
 - Responses are always `{ success: true, data }`.
+- Health data (anything under `tracking/`, or workouts, programs, sharing, trainer) also gets
+  `router.use(healthConsentGuard)` after `authenticateToken`.
+- A write the app queues offline takes the `idempotent` middleware.
+- On a router that mounts `applyTrainerContext`, decide for each route whether a trainer may call it,
+  and put `denyTrainer` on every destructive one.
 
 ## 5. Mount it
 
@@ -112,5 +117,5 @@ Add the import and the `app.use("/api/...", ...)` line to `src/routes.ts`, insid
 ## 6. Test it
 
 Add `src/features/<path>/__tests__/<name>.routes.test.ts`, modelled on a neighbouring test. The suite
-drives the real `app` through supertest against a live MySQL that `src/tests/global-setup.ts` drops and
+drives the real `app` through supertest against a live MariaDB 11.4 that `src/tests/global-setup.ts` drops and
 rebuilds, so `bun run test` needs the `.env` credentials. Run it and report the actual output.

@@ -3,6 +3,7 @@ import http from "node:http"
 import { createRequire } from "node:module"
 import path from "node:path"
 import jwt from "jsonwebtoken"
+import { ipKeyGenerator } from "express-rate-limit"
 import type { RowDataPacket } from "mysql2/promise"
 import { pool } from "../config/database.js"
 import { envInt } from "../config/env.js"
@@ -422,18 +423,22 @@ export function createWsServer(
     maxPayload: 8 * 1024,
     verifyClient: (info, cb) => {
       const ip = clientIp(info.req, trustProxyHops)
+      // An IPv6 client owns a whole /56 (or more), so counting raw addresses
+      // let one host rotate through its range past the cap. Same subnet key
+      // the HTTP rate limiters use.
+      const key = ipKeyGenerator(ip)
       if (total >= maxConnections)
         return reject(cb, 503, "Too many connections", ip)
-      const count = perIp.get(ip) ?? 0
+      const count = perIp.get(key) ?? 0
       if (count >= maxConnectionsPerIp)
         return reject(cb, 429, "Too many connections from this address", ip)
       total++
-      perIp.set(ip, count + 1)
+      perIp.set(key, count + 1)
       info.req.socket.once("close", () => {
         total--
-        const n = perIp.get(ip)! - 1
-        if (n > 0) perIp.set(ip, n)
-        else perIp.delete(ip)
+        const n = perIp.get(key)! - 1
+        if (n > 0) perIp.set(key, n)
+        else perIp.delete(key)
       })
       cb(true)
     },
@@ -503,6 +508,12 @@ export function createWsServer(
   wss.on("connection", (ws: WebSocket, req: http.IncomingMessage) => {
     const extWs = ws as ExtendedWebSocket
     extWs._pongReceived = true
+    // From the start, not after auth: the heartbeat pings sockets still
+    // authenticating too, and a pong missed then got a healthy socket
+    // terminated on the next tick.
+    ws.on("pong", () => {
+      extWs._pongReceived = true
+    })
 
     logger.debug("[WS] connection attempt")
 
@@ -571,9 +582,6 @@ export function createWsServer(
           sockets.delete(oldest)
           oldest.close(1000, "Replaced by new connection")
         }
-        ws.on("pong", () => {
-          extWs._pongReceived = true
-        })
         logger.debug(`[WS] connection ready uid=${authed.id}`)
       } catch (err) {
         logger.error("[WS] auth failed:", err)
@@ -625,9 +633,9 @@ export function createWsServer(
     }
 
     async function handleMessage(raw: Ws.RawData): Promise<void> {
-      // Counted before parsing, so a stream of garbage frames is capped
-      // exactly like a stream of well-formed ones.
-      if (!admitMessage()) return
+      // A socket the server closed (revoked token, suspension, eviction)
+      // still emits messages until the client answers the close frame.
+      if (ws.readyState !== WebSocket.OPEN) return
 
       // No size check here: `maxPayload` above makes ws close the connection
       // with 1009 before any oversized frame reaches this handler.
@@ -689,14 +697,25 @@ export function createWsServer(
       }
     }
 
+    // One socket's messages run one at a time, in arrival order. Run
+    // concurrently, two progress pushes could store out of order, and a
+    // message sent right behind `auth` read as unauthenticated.
+    let queue: Promise<void> = Promise.resolve()
+
     ws.on("message", (raw: Ws.RawData) => {
+      if (ws.readyState !== WebSocket.OPEN) return
+      // Counted on arrival, before queueing or parsing, so a stream of garbage
+      // frames is capped exactly like a stream of well-formed ones.
+      if (!admitMessage()) return
       // Backstop for anything handleMessage didn't anticipate: an async
       // listener's rejection has nowhere else to go but the process.
-      /* v8 ignore next 4 -- backstop: every path inside handleMessage catches its own errors */
-      handleMessage(raw).catch((err) => {
-        logger.error("[WS] message handler failed:", err)
-        send(ws, "error", { message: "Server error" })
-      })
+      queue = queue.then(() => handleMessage(raw)).catch(
+        /* v8 ignore next 4 -- backstop: every path inside handleMessage catches its own errors */
+        (err) => {
+          logger.error("[WS] message handler failed:", err)
+          send(ws, "error", { message: "Server error" })
+        },
+      )
     })
 
     ws.on("close", () => {
@@ -728,6 +747,9 @@ export function createWsServer(
     // shared http.Server alive, so shutdown()'s server.close() callback would
     // never run.
     wss.clients.forEach((ws) => ws.close(1001, "Server shutting down"))
+    // close() waits up to 30s for the peer's close frame. A dead peer never
+    // sends one, which held server.close() past shutdown's 5s backstop.
+    setTimeout(() => wss.clients.forEach((ws) => ws.terminate()), 1000).unref()
     clients.clear()
     msgCount.clear()
     wss.close()

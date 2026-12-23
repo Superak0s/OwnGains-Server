@@ -1,4 +1,4 @@
-import type { RowDataPacket } from "mysql2"
+import type { ResultSetHeader, RowDataPacket } from "mysql2"
 import { pool } from "@/config/database.js"
 import { AppError } from "@/middleware/errorHandler.js"
 import { logger } from "@/utils/logger.js"
@@ -109,6 +109,57 @@ export async function assertNotThrottled(
     [scope, await subjectHash(subject)],
   )
   if (rows[0]) throw new ThrottledError(Math.max(1, Number(rows[0].wait)))
+}
+
+/**
+ * Counts an attempt as a failure before the password is checked, and throws
+ * ThrottledError while the subject is locked. A success then clears the row
+ * with {@link clearFailures}, so the caller records nothing on a miss.
+ *
+ * Counting first is what makes the throttle hold under a parallel burst: a
+ * read taken before any miss was written would let every request in the
+ * burst through to bcrypt. The UPDATE holds the row lock, so the attempt
+ * that uses up the allowance sets locked_until and every one after it
+ * matches no row and is refused without being counted.
+ *
+ * @param scope - Which guard the attempt belongs to.
+ * @param subject - Username, email or user id, as for {@link recordFailure}.
+ */
+export async function claimAttempt(
+  scope: ThrottleScope,
+  subject: string,
+): Promise<void> {
+  const hash = await subjectHash(subject)
+  await pool.execute(
+    `INSERT IGNORE INTO auth_throttle (scope, subject_hash, failures, last_failure_at)
+     VALUES (?, ?, 0, NOW())`,
+    [scope, hash],
+  )
+  // Assigned left to right: locked_until reads the new failures, and
+  // failures reads the previous attempt's timestamp.
+  const [res] = await pool.execute<ResultSetHeader>(
+    `UPDATE auth_throttle SET
+       failures = IF(last_failure_at < NOW() - INTERVAL ${WINDOW_HOURS} HOUR, 1, failures + 1),
+       locked_until = IF(failures > ${FREE_FAILURES},
+         NOW() + INTERVAL LEAST(${MAX_LOCK_SECONDS}, ${BASE_LOCK_SECONDS} * POW(2, failures - ${FREE_FAILURES + 1})) SECOND,
+         locked_until),
+       last_failure_at = NOW()
+     WHERE scope = ? AND subject_hash = ? AND (locked_until IS NULL OR locked_until <= NOW())`,
+    [scope, hash],
+  )
+  if (res.affectedRows === 0) {
+    await assertNotThrottled(scope, subject)
+    // The lock ran out between the UPDATE and the read: refuse this one anyway.
+    throw new ThrottledError(1)
+  }
+  const [rows] = await pool.execute<(RowDataPacket & { failures: number })[]>(
+    `SELECT failures FROM auth_throttle WHERE scope = ? AND subject_hash = ?`,
+    [scope, hash],
+  )
+  const lock = lockSecondsFor(Number(rows[0]?.failures ?? 0))
+  if (lock > 0)
+    logger.warn("[AUDIT] sign-in lockout", { scope, subject: hash.slice(0, 12), seconds: lock })
+  if (Math.random() < 0.05) await purgeStaleThrottles(500)
 }
 
 /**

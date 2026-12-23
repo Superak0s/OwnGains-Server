@@ -46,7 +46,7 @@ Needs a `.env`, which Bun loads on its own (no `dotenv`). `DB_USER`, `DB_PASSWOR
 - `shutdown()` handles `SIGTERM`/`SIGINT`/uncaught exceptions. It is idempotent, `/healthz` answers 503 while draining, and it awaits an in-flight session sweep before `pool.end()`. Tear down any new long-lived resource there. Unhandled rejections are logged, not fatal.
 - Pool overload and query timeouts return 503 + `Retry-After`, not 500.
 
-**Skin marketplace** (`src/marketplace/`): a second entry point (`server.ts`, `cli.ts`) with its own image (`Dockerfile.marketplace`), compose profile and schema (`schema.sql`, `skin*` tables in the server's database, re-run on every boot, no migrations yet). It shares `config/database.ts`, `errorHandler` and validation helpers with the server but no routes or tables. Auth is the caller's bearer token checked against `AUTH_SERVER_URL/api/auth/me` (`auth.ts`). Tests run against the same test database, and `global-setup.ts` creates its tables.
+**Skin marketplace** (`src/marketplace/`): a second entry point with its own image and schema. Details in `src/marketplace/CLAUDE.md`.
 
 **Feature-first layout**: each domain is `src/features/<domain>/` with a same-named trio: `<name>.routes.ts` (router, validation), `<name>.model.ts` (SQL via `pool.execute<RowDataPacket[]>` / `pool.execute<ResultSetHeader>`) and often `<name>.types.ts`.
 
@@ -82,9 +82,7 @@ Needs a `.env`, which Bun loads on its own (no `dotenv`). `DB_USER`, `DB_PASSWOR
 
 ## Releasing
 
-`scripts/release.sh` (Git Bash on Windows) bumps the version, commits & pushes to `origin main`, then builds and pushes `superak0s/owngains-server:latest` and `:<version>` to Docker Hub. This is a real deploy action. Don't run it without being asked to release. A `PreToolUse` hook enforces this: any Bash command mentioning `release.sh` is denied outright, so the release is run by hand.
-
-On a version bump, `scripts/changelog.mjs` (`check` / `stamp` / `notes`, runnable directly) renames `[Unreleased]` to `## [x.y.z] - <date>` before the build, leaves it alone when empty, and stops the run when malformed. A failed build restores `CHANGELOG.md` from a pre-rename copy, not git, because `[Unreleased]` entries are usually uncommitted. That version's section becomes the GitHub release notes.
+`scripts/release.sh` (Git Bash on Windows) bumps the version, commits & pushes to `origin main`, then builds and pushes `superak0s/owngains-server:latest` and `:<version>` to Docker Hub. This is a real deploy action. Don't run it without being asked to release. A `PreToolUse` hook enforces this: any Bash command mentioning `release.sh` is denied outright, so the release is run by hand. How the changelog is stamped on a bump is in `scripts/CLAUDE.md`.
 
 ## Changelog
 
@@ -100,7 +98,7 @@ Conflicts in `CHANGELOG.md` `[Unreleased]` are expected when branches overlap. R
 
 ## Markdown files
 
-`*.md` is gitignored by default. Only `README.md`, `CHANGELOG.md`, `CLAUDE.md`, `src/migrations/README.md`, `.claude/**` and `.github/**` are allowed back. Working notes (audits, fix lists, plans) written as `.md` elsewhere remain local. A new doc that belongs in the repo needs a `!` line in `.gitignore`.
+`*.md` is gitignored by default. Only `README.md`, `CHANGELOG.md`, `CLAUDE.md` (plus `src/marketplace/CLAUDE.md` and `scripts/CLAUDE.md`), `src/migrations/README.md`, `.claude/**` and `.github/**` are allowed back. Working notes (audits, fix lists, plans) written as `.md` elsewhere remain local. A new doc that belongs in the repo needs a `!` line in `.gitignore`.
 
 ## Prose Style
 
@@ -114,9 +112,4 @@ Applies to Markdown, `CHANGELOG.md` entries, code comments, and the error, log a
 ## Claude Code tooling
 
 - **Typecheck hook**: a `PostToolUse` hook runs `bunx tsc --noEmit` after every `Edit`/`Write` to a `.ts` file and blocks the edit if it fails, which catches a missing `.js` extension or an unresolved `@/` alias.
-- **README hook**: a second `PostToolUse` hook (`.claude/hooks/readme-reminder.mjs`) adds a reminder to check README.md after an edit to a feature's `.routes.ts`/`.model.ts`, `src/routes.ts`, `config/env.ts`, `schema.sql`, `ws/wsServer.ts` or `jobs/`. It never blocks.
 - **Protect-files hook**: a `PreToolUse` hook (`.claude/hooks/protect-files.mjs`) denies edits to `.env` and to any migration already committed to git. Edit `.env.example` or add a new migration instead.
-- **`/readme-audit`**: user-invoked skill that compares every README section with the code (routes, env variables, tables, WS events, jobs, CLI) and fixes the drift.
-- **`/new-feature`**: user-invoked skill that walks the feature trio (`<name>.{routes,model}.ts`), the `registerRoutes` mount, the schema-vs-migration decision, and the test file. It does not self-invoke.
-- **`security-reviewer`** and **`sql-reviewer`** subagents: launched on request, not automatically. The first audits auth, WebSocket, rate-limit/proxy-trust and upload paths. The second checks placeholder discipline in `pool.execute` calls and whether a schema change belongs in `schema.sql` or a new migration.
-- **MCP servers** (local scope, this project only): `context7` for live docs on the recent majors here (Express 5, helmet 8, multer 2), and `mysql-test`, a read-only connection to `owngains_test`, useful because there is no ORM and so no generated types to read the live schema from.

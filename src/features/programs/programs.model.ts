@@ -57,7 +57,7 @@ const EXERCISE_KEYS: ReadonlySet<string> = new Set([
   ...MACHINE_FIELDS,
 ])
 
-/** Case-insensitive catalog key: `exercises.name` is utf8mb4_unicode_ci. */
+/** Map key for an upload's exercise name. Catalog ids are matched by the column collation in catalogIds. */
 const catalogKey = (name: string): string => name.trim().toLowerCase()
 
 // ─── Read ─────────────────────────────────────────────────────────────────────
@@ -171,7 +171,9 @@ function toProgramData(
     split: splitOrder,
     days: days.map((day): ProgramDay => {
       const daySlots = byDay.get(day.id) ?? []
-      const unordered: ProgramDay["split"] = {}
+      // Split names are user text, so a name like "constructor" or "__proto__"
+      // must be an own key, not something inherited from Object.prototype.
+      const unordered: ProgramDay["split"] = Object.create(null)
       // Flat list, in first-seen order, with the per-split set counts the day
       // view reads. Derived here rather than stored twice.
       const flat = new Map<string, ProgramDay["exercises"][number]>()
@@ -202,11 +204,11 @@ function toProgramData(
             secondaryMuscles: exercise.secondaryMuscles!,
             ...(slot.reps ? { reps: slot.reps } : {}),
             exerciseId: slot.exerciseId,
-            setsBySplit: { [slot.splitName]: slot.sets },
+            setsBySplit: Object.assign(Object.create(null), { [slot.splitName]: slot.sets }),
           })
       }
 
-      const split: ProgramDay["split"] = {}
+      const split: ProgramDay["split"] = Object.create(null)
       for (const name of Object.keys(unordered).sort(bySplitOrder))
         split[name] = unordered[name]
 
@@ -260,13 +262,17 @@ async function catalogIds(
     names.map((name) => exercises.get(name)!.name),
   )
 
+  // The column collation also folds accents ("Cafe" = "Café"), so matching
+  // the stored spelling back to a key in JS missed rows. The join lets the
+  // column's own collation pair each payload name with its row.
   const [rows] = await pool.execute<
-    (RowDataPacket & { id: number; name: string })[]
+    (RowDataPacket & { id: number; i: number })[]
   >(
-    `SELECT id, name FROM exercises WHERE name IN (${names.map(() => "?").join(", ")})`,
+    `SELECT e.id, p.i FROM exercises e
+     JOIN (${names.map((_, i) => `SELECT ${i} AS i, ? AS k`).join(" UNION ALL ")}) p ON e.name = p.k`,
     names.map((n) => exercises.get(n)!.name),
   )
-  return new Map(rows.map((r) => [catalogKey(r.name), r.id]))
+  return new Map(rows.map((r) => [names[Number(r.i)]!, r.id]))
 }
 
 /** The uploader's muscle labels, inside the upload's transaction. */
@@ -869,7 +875,7 @@ export async function addExercise(
     exerciseId?: string | null
   },
 ): Promise<{ exerciseIndex: number; exercise: Exercise }> {
-  if (!exercise?.name || !exercise?.sets)
+  if (!exercise?.name || exercise?.sets == null)
     throw new ValidationError("Exercise name and sets are required")
   const sets = Number(exercise.sets)
   if (!Number.isInteger(sets) || sets < 0)
@@ -983,8 +989,22 @@ export async function patchExerciseMachine(
   split: string,
   exerciseIndex: number,
   patch: MachineFields,
+  additiveOnly = false,
 ): Promise<{ exerciseIndex: number }> {
   const slot = await requireSlot(userId, dayNumber, split, exerciseIndex)
+
+  // JSON_MERGE_PATCH replaces an array whole, so a trainer's `machines` list
+  // would drop every machine the trainee had that the trainer left out. In
+  // trainer mode the list is added to the stored one instead.
+  if (additiveOnly && Array.isArray(patch.machines)) {
+    const [[row]] = await pool.execute<RowDataPacket[]>(
+      "SELECT JSON_EXTRACT(machine, '$.machines') AS m FROM program_exercises WHERE id = ?",
+      [slot.id],
+    )
+    const stored: unknown = typeof row?.m === "string" ? JSON.parse(row.m) : row?.m
+    const current = Array.isArray(stored) ? stored : []
+    patch = { ...patch, machines: [...new Set([...current, ...patch.machines])] }
+  }
 
   // JSON_MERGE_PATCH drops a key whose new value is null, which is how the app
   // clears a setting, and an absent key is left alone. JSON.stringify would drop an
@@ -1054,20 +1074,27 @@ export async function patchExerciseSets(
     throw new ValidationError("additionalSets must be an integer")
 
   const slot = await requireSlot(userId, dayNumber, split, exerciseIndex)
-  const newSetCount = slot.sets + added
-  // ck_pe_sets stops a set count going negative. Say so in the caller's terms.
-  if (newSetCount < 0)
-    throw new ValidationError("An exercise cannot have fewer than 0 sets")
+  if (!Number.isSafeInteger(added)) throw new ValidationError("That many sets is out of range")
 
-  try {
-    await pool.execute(
-      `UPDATE program_exercises SET target_sets = ? WHERE id = ?`,
-      [newSetCount, slot.id],
+  // Relative, in the UPDATE itself, so two concurrent +1s both count. The
+  // ceiling only stops growth: a count already above it may still shrink.
+  const [result] = await pool.execute<ResultSetHeader>(
+    `UPDATE program_exercises SET target_sets = target_sets + ?
+     WHERE id = ? AND CAST(target_sets AS SIGNED) + ? >= 0
+       AND (? <= 0 OR CAST(target_sets AS SIGNED) + ? <= ?)`,
+    [added, slot.id, added, added, added, PROGRAM_LIMITS.sets],
+  )
+  const [[row]] = await pool.execute<RowDataPacket[]>(
+    "SELECT target_sets AS sets FROM program_exercises WHERE id = ?",
+    [slot.id],
+  )
+  /* v8 ignore next -- race: the slot was deleted between the two statements */
+  if (!row) throw new NotFoundError("Exercise")
+  if (result.affectedRows === 0 && added !== 0)
+    throw new ValidationError(
+      Number(row.sets) + added < 0
+        ? "An exercise cannot have fewer than 0 sets"
+        : "That many sets is out of range",
     )
-  } catch (err) {
-    // target_sets is an INT: the negative side was already a 400, and an
-    // overflow past its ceiling is the same class of bad request.
-    throw throwCheckViolation(err, "That many sets is out of range")
-  }
-  return { exerciseIndex, newSetCount }
+  return { exerciseIndex, newSetCount: Number(row.sets) }
 }

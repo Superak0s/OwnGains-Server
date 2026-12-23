@@ -185,6 +185,11 @@ describe("H7: connection caps", () => {
     ).resolves.toBeInstanceOf(WebSocket)
     // No header at all: the socket address is the client.
     await expect(connect(proxied.port)).resolves.toBeInstanceOf(WebSocket)
+    // Two addresses in one IPv6 /56 are one client, or it rotates past the cap.
+    await connect(proxied.port, { "X-Forwarded-For": "2001:db8:0:1::1" })
+    await expect(
+      connect(proxied.port, { "X-Forwarded-For": "2001:db8:0:2::1" }),
+    ).rejects.toMatchObject({ status: 429 })
 
     // Exposed directly, the header is caller-supplied and must not create buckets.
     const direct = await startServer({ maxConnectionsPerIp: 1, trustProxyHops: 0 })

@@ -11,7 +11,9 @@ import {
 import {
   ACCEPTED_FRIENDSHIP_JOIN,
   MAX_PENDING_SENT,
+  inRequestCooldown,
 } from "@/features/social/friends/friends.model.js"
+import { MAX_GRANTS_PER_USER } from "@/features/social/sharing/sharing.model.js"
 
 /** A pending trainer request as the API returns it. */
 export interface TrainerRequest {
@@ -110,7 +112,10 @@ export async function createTrainerRequest(
   if (toUserId === fromUserId)
     throw new ValidationError("Cannot send a trainer request to yourself")
   // One message both ways, so the sender can't tell who blocked whom.
-  if (await isBlocked(pool, fromUserId, toUserId))
+  if (
+    (await isBlocked(pool, fromUserId, toUserId)) ||
+    (await inRequestCooldown(fromUserId, toUserId))
+  )
     throw new ForbiddenError("Cannot send a trainer request to this user")
 
   const [granted] = await pool.execute<(RowDataPacket & { type: string })[]>(
@@ -197,6 +202,22 @@ export async function acceptTrainerRequest(
     if (await isBlocked(conn, userId, trainerId))
       throw new ForbiddenError("Cannot accept a trainer request from this user")
 
+    // The same cap POST /api/sharing/permissions enforces.
+    const [[counts]] = await conn.execute<(RowDataPacket & { total: number; existing: number })[]>(
+      `SELECT COUNT(*) AS total,
+              COALESCE(SUM(to_user_id = ? AND permission_type IN ('trainer', 'tracking')), 0) AS existing
+       FROM sharing_permissions WHERE from_user_id = ?`,
+      [trainerId, userId],
+    )
+    const adding = (includeTracking ? 2 : 1) - Number(counts.existing)
+    if (adding > 0 && Number(counts.total) + adding > MAX_GRANTS_PER_USER)
+      throw new AppError(
+        `You can hold at most ${MAX_GRANTS_PER_USER} sharing permissions`,
+        409,
+        null,
+        "TOO_MANY_GRANTS",
+      )
+
     // A pending friend request between the pair is accepted along the way.
     await conn.execute(
       `INSERT INTO friendships (user_id, friend_id, requested_by, status, accepted_at)
@@ -227,11 +248,24 @@ export async function acceptTrainerRequest(
  * @throws NotFoundError when no such request is addressed to the caller.
  */
 export async function rejectTrainerRequest(userId: number, requestId: number): Promise<void> {
-  const [result] = await pool.execute<ResultSetHeader>(
-    `DELETE FROM trainer_requests WHERE id = ? AND to_user_id = ?`,
-    [requestId, userId],
-  )
-  if (result.affectedRows === 0) throw new NotFoundError("Trainer request")
+  await withTransaction(async (conn) => {
+    const [rows] = await conn.execute<(RowDataPacket & { trainerId: number })[]>(
+      `SELECT from_user_id AS trainerId FROM trainer_requests
+       WHERE id = ? AND to_user_id = ? FOR UPDATE`,
+      [requestId, userId],
+    )
+    const trainerId = rows[0]?.trainerId
+    if (!trainerId) throw new NotFoundError("Trainer request")
+    await conn.execute(`DELETE FROM trainer_requests WHERE id = ?`, [requestId])
+    // The same cooldown a declined friend request starts, so the sender
+    // can't ask again straight away.
+    await conn.execute(
+      `INSERT INTO friend_request_cooldowns (requester_id, recipient_id, kind)
+       VALUES (?, ?, 'declined')
+       ON DUPLICATE KEY UPDATE kind = VALUES(kind), created_at = NOW()`,
+      [trainerId, userId],
+    )
+  })
 }
 
 /**

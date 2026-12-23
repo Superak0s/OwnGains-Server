@@ -279,7 +279,9 @@ export function validateRegistration(
   const { username, email, password } = req.body
   const errors: string[] = []
 
-  if (username) {
+  if (username && typeof username !== "string") {
+    errors.push("Username must be a string")
+  } else if (username) {
     if (!validateUsername(username))
       errors.push(
         "Username must be 3-20 characters (letters, numbers, underscores), at least 3 of them letters",
@@ -293,7 +295,9 @@ export function validateRegistration(
   if (![undefined, null, ""].includes(req.body.name))
     errors.push(...displayNameErrors(req.body))
 
-  if (email) {
+  if (email && typeof email !== "string") {
+    errors.push("Email must be a string")
+  } else if (email) {
     if (!validateEmail(email)) errors.push("Invalid email format")
     const lenErr = checkMaxLength(email, "email")
     if (lenErr) errors.push(lenErr)

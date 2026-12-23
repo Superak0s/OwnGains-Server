@@ -235,7 +235,7 @@ router.patch("/exercise/add", async (req: Request, res: Response) => {
   const { dayNumber, exercise } = req.body
   const split = req.body.split
 
-  if (dayNumber == null || !split || !exercise?.name || !exercise?.sets) {
+  if (dayNumber == null || !split || !exercise?.name || exercise?.sets == null) {
     throw new ValidationError(
       "dayNumber, split, and exercise (name + sets) are required",
     )
@@ -323,6 +323,7 @@ router.patch("/exercise/machine", async (req: Request, res: Response) => {
     split,
     exerciseIndex,
     patch,
+    !!req.trainer,
   )
 
   res.json({ success: true, exerciseIndex: result.exerciseIndex })

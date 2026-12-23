@@ -373,7 +373,8 @@ export async function getMetricGroups(
 
 /**
  * Same semantics as the SQL pivot it replaces: MIN(id), MAX(note) and
- * MAX(value) per metric within a session.
+ * MAX(value) per metric within a session. Additive metrics (water) are summed,
+ * since each entry at one instant is a separate drink.
  */
 function pivotMetricRows(
   rows: { id: number; measuredAt: string; metric: string; value: number; note: string | null }[],
@@ -391,7 +392,13 @@ function pivotMetricRows(
     // Rows come ordered by id within a session, so the first one set g.id to the lowest.
     if (r.note != null && (g.note == null || r.note > g.note)) g.note = r.note
     for (const a of aliases)
-      if (metrics[a] === r.metric) g.values[a] = Math.max(g.values[a] ?? r.value, r.value)
+      if (metrics[a] === r.metric)
+        g.values[a] =
+          g.values[a] == null
+            ? r.value
+            : ADDITIVE_METRICS.has(r.metric)
+              ? g.values[a] + r.value
+              : Math.max(g.values[a], r.value)
   }
   return [...groups.values()]
 }
@@ -453,8 +460,17 @@ export async function createMetricDefinition(
   label: string,
   unit?: string | null,
 ): Promise<MetricDefinition> {
-  if (!keyName || !label)
+  if (!keyName || typeof keyName !== "string" || typeof label !== "string" || !label.trim())
     throw new ValidationError("keyName and label are required")
+  // Column widths: a longer value is a MariaDB 1406, a 500 for what is a 400.
+  label = label.trim()
+  if (label.length > 255)
+    throw new ValidationError("label must be 255 characters or fewer")
+  if (unit != null) {
+    if (typeof unit !== "string" || !unit.trim() || unit.trim().length > 32)
+      throw new ValidationError("unit must be a non-empty string (max 32 chars)")
+    unit = unit.trim()
+  }
   requireMetricKeyShape(keyName)
   if (BUILT_IN_METRICS.includes(keyName))
     throw new ValidationError(`${keyName} is a built-in metric`)

@@ -1,5 +1,5 @@
 import type { ResultSetHeader, RowDataPacket } from "mysql2/promise"
-import { pool } from "@/config/database.js"
+import { pool, parseMySQLDate } from "@/config/database.js"
 import { envBool } from "@/config/env.js"
 
 /**
@@ -35,7 +35,7 @@ interface FeedbackRow extends RowDataPacket {
   platform: string | null
   os_version: string | null
   status: FeedbackStatus
-  created_at: Date
+  created_at: string
   user_uuid: string | null
   username: string | null
 }
@@ -66,7 +66,8 @@ export async function listFeedback(status: FeedbackStatus | null, limit: number)
     platform: r.platform,
     osVersion: r.os_version,
     status: r.status,
-    createdAt: r.created_at,
+    // A zone-less DATETIME string reads as local time in the browser, so send ISO UTC.
+    createdAt: parseMySQLDate(r.created_at).toISOString(),
     user: r.user_uuid ? { id: r.user_uuid, username: r.username } : null,
   }))
 }

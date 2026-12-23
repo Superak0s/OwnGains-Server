@@ -83,10 +83,13 @@ router.post("/joint-sessions/invites/:inviteId/accept", async (req: Request, res
   const inviteId = parseIntParam(String(req.params.inviteId), "inviteId")
 
   const invite = await getInvite(inviteId)
-  if (!invite || parseMySQLDate(invite.expires_at) < new Date())
+  // Someone else's invite is a 404 like a missing one, so ids can't be probed.
+  if (
+    !invite ||
+    parseMySQLDate(invite.expires_at) < new Date() ||
+    invite.to_user_id !== req.user!.id
+  )
     throw new NotFoundError("Invite")
-  if (invite.to_user_id !== req.user!.id)
-    throw new ForbiddenError("This invite is not for you")
 
   const myStatus = await getUserActiveSessionStatus(req.user!.id)
   if (!myStatus.hasActiveSession) {

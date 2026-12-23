@@ -36,7 +36,7 @@ ${B}Usage:${R} scripts/release.sh [options]
   ${CYN}-h, --help${R}        Show this help.
 
 ${DIM}Steps: [0] origin/main sync check, [1] version + changelog, [2] typecheck +
-.github/workflows/ci.yml run locally by act, [3] docker build, [4] git commit/push/tag, [5] docker push + GitHub release.
+.github/workflows/ci.yml run locally by act, [3] docker build (amd64 + arm64) and CVE scan, [4] git commit/push/tag, [5] docker push + GitHub release.
 When the version is bumped, [Unreleased] in CHANGELOG.md is renamed to the new
 version and becomes the GitHub release notes. An empty [Unreleased] is left alone
 and the release gets default notes. A failed or Ctrl+C'd run before [4] reverts
@@ -63,6 +63,10 @@ for arg in "$@"; do
 done
 
 docker info >/dev/null 2>&1 || die "Docker is not running."
+# The classic image store can't hold a multi-platform image, so step 3 would fail.
+docker info --format '{{.DriverStatus}}' | grep -q containerd.snapshotter \
+    || die "Enable the containerd image store (Docker Desktop: Settings > General) for the multi-platform build."
+docker scout version >/dev/null 2>&1 || die "docker scout is not installed. Step 3 scans the images with it."
 # Checked before any prompt, so a missing act doesn't cost a version choice.
 if [ "$SKIP_TESTS" = false ] && ! command -v act >/dev/null 2>&1; then
     die "act is not installed (winget install nektos.act). Or pass --no-test."
@@ -226,11 +230,23 @@ fi
 
 # [3/5] Build Docker image
 step 3/5 "Building Docker image v$NEW_VERSION"
-# --pull because the base image is a floating tag, so a cached copy could lack
-# Alpine security fixes.
-docker build --pull -t "$DOCKER_IMAGE:latest" -t "$DOCKER_IMAGE:$NEW_VERSION" .
-docker build --pull -f Dockerfile.marketplace -t "$MARKETPLACE_IMAGE:latest" -t "$MARKETPLACE_IMAGE:$NEW_VERSION" .
-ok "Built $DOCKER_IMAGE and $MARKETPLACE_IMAGE, :latest and :$NEW_VERSION"
+# arm64 is for self-hosters on a Raspberry Pi or ARM VPS, and is built under QEMU.
+# The SBOM and provenance attestations go to Docker Hub with the push in step 5.
+# The base image is pinned in the Dockerfiles. --pull still checks it was not re-tagged.
+BUILD_ARGS=(--pull --platform linux/amd64,linux/arm64 --sbom=true --provenance=mode=max --build-arg "VERSION=$NEW_VERSION")
+docker build "${BUILD_ARGS[@]}" -t "$DOCKER_IMAGE:latest" -t "$DOCKER_IMAGE:$NEW_VERSION" .
+docker build "${BUILD_ARGS[@]}" -f Dockerfile.marketplace -t "$MARKETPLACE_IMAGE:latest" -t "$MARKETPLACE_IMAGE:$NEW_VERSION" .
+ok "Built $DOCKER_IMAGE and $MARKETPLACE_IMAGE, :latest and :$NEW_VERSION, amd64 and arm64"
+# Fixable high CVEs are listed for review but don't stop the run: Scout counts a
+# fix released in a newer Alpine branch as fixable, which no rebuild here can pick up.
+# A fixable critical stops the run and reverts the bump.
+for img in "$DOCKER_IMAGE" "$MARKETPLACE_IMAGE"; do
+    SCOUT_ARGS=(--only-fixed --platform linux/amd64 "local://$img:$NEW_VERSION")
+    docker scout cves --only-severity critical,high "${SCOUT_ARGS[@]}"
+    docker scout cves --exit-code --only-severity critical "${SCOUT_ARGS[@]}" >/dev/null 2>&1 \
+        || die "$img:$NEW_VERSION has a fixable critical CVE (listed above). Bump the dependency or base image."
+done
+ok "No fixable critical CVEs"
 
 # Past this point a commit or push may exist, so nothing is reverted any more.
 rm -rf "$BACKUP_DIR"

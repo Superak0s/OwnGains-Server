@@ -620,9 +620,8 @@ CREATE TABLE IF NOT EXISTS progress_photo_blobs (
   CONSTRAINT fk_ppb_photo FOREIGN KEY (photo_id) REFERENCES progress_photos (id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
--- 400px JPEG for grid tiles. Its own table rather than a column on the blob
--- row so it needed no migration; photos from before it existed get theirs on
--- the first GET /:id/thumb.
+-- 400px JPEG for grid tiles, written with the photo. Its own table rather than
+-- a column on the blob row so it needed no migration.
 CREATE TABLE IF NOT EXISTS progress_photo_thumbs (
   photo_id INT UNSIGNED NOT NULL,
   data     MEDIUMBLOB   NOT NULL,

@@ -28,6 +28,8 @@ describe("OTA updates", () => {
       await writeFile(path.join(dir, "expo-signature"), 'sig=":abc:", keyid="main"\n')
       await writeFile(path.join(dir, "_expo", "bundle.hbc"), "js")
     }
+    // A newer update still being copied in, with no manifest yet, is skipped.
+    await mkdir(path.join(root, "abc123", "play", "2026-03-01T00-00-00-000Z", "_expo"), { recursive: true })
     process.env.UPDATES_DIR = root
   })
   afterAll(async () => {

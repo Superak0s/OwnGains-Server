@@ -1,5 +1,5 @@
 import { OAuth2Client } from "google-auth-library"
-import { ForbiddenError, UnauthorizedError } from "@/middleware/errorHandler.js"
+import { AppError, ForbiddenError, UnauthorizedError } from "@/middleware/errorHandler.js"
 
 const client = new OAuth2Client()
 
@@ -17,6 +17,7 @@ export interface GoogleIdentity {
  * @returns The Google account id, email and display name (null when absent).
  * @throws UnauthorizedError `GOOGLE_TOKEN_INVALID` for a bad token.
  * @throws ForbiddenError `GOOGLE_EMAIL_UNVERIFIED` when Google has not verified the email.
+ * @throws AppError 503 `GOOGLE_UNAVAILABLE` when Google's signing certificates cannot be fetched.
  */
 export async function verifyGoogleIdToken(idToken: string): Promise<GoogleIdentity> {
   let payload
@@ -26,7 +27,12 @@ export async function verifyGoogleIdToken(idToken: string): Promise<GoogleIdenti
       audience: process.env.GOOGLE_WEB_CLIENT_ID,
     })
     payload = ticket.getPayload()
-  } catch {
+  } catch (err) {
+    // The library prefixes this when it cannot fetch Google's signing certs
+    // (network, DNS, TLS). That is our outage, not a bad token, so the app
+    // must not be told to drop the user's Google sign-in.
+    if (err instanceof Error && err.message.startsWith("Failed to retrieve verification certificates"))
+      throw new AppError("Google sign-in is temporarily unavailable", 503, null, "GOOGLE_UNAVAILABLE")
     throw new UnauthorizedError("Invalid Google token", "GOOGLE_TOKEN_INVALID")
   }
   if (!payload?.sub || !payload.email)

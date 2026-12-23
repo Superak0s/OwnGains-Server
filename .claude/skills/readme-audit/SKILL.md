@@ -21,7 +21,8 @@ drift, then fix README.md. Create a todo per section.
 ## 2. Configuration (`## Configuration`)
 
 - Every `process.env.X` / `Bun.env.X` read under `src/` (mainly `src/config/env.ts`). Check the name,
-  default and the required ones listed in `src/server.ts`. Cross-check `.env.example` too.
+  default and which ones boot refuses to start without (`requireEnv` in `src/config/database.ts`, and the
+  startup checks in `src/config/env.ts` and `src/server.ts`). Cross-check `.env.example` too.
 
 ## 3. Data model (`## Data model`)
 

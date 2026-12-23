@@ -6,6 +6,86 @@ Add an entry under **Unreleased** in the same change that introduces it. At rele
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-23
+
+### Changed
+
+- The server and marketplace Docker images no longer include devDependencies (TypeScript, Vitest, Vite and their native binaries). This cuts the server image from 472 MB to 338 MB. The container healthcheck now calls `/healthz` with BusyBox `wget` instead of starting a Bun process every 30 seconds. Both images are now published for `linux/amd64` and `linux/arm64`, with an SBOM, a provenance attestation and an `org.opencontainers.image.version` label, and are built on a pinned `oven/bun:1.5.0-alpine` instead of the floating `1-alpine`.
+- A device token registered with `PUT /api/push/token` beyond the tenth for one account replaces that account's least recently registered token, so at most 10 devices per account get pushes.
+- `PATCH` of an exercise's set count keeps the total from 0 to 100 sets and answers 400 past either end. Two concurrent changes now both count.
+- `POST /api/trainer/requests/:id/accept` answers 409 `TOO_MANY_GRANTS` when accepting would take the client past the 300 sharing grant limit, instead of storing grants past it.
+- A trainer changing an exercise's machine list on a client's program adds to the stored list and no longer removes machines from it.
+
+### Fixed
+
+- One push to a device FCM no longer knows turned off push for the whole instance. Only a token FCM reports as `UNREGISTERED`, `SENDER_ID_MISMATCH` or a bad registration token is forgotten, so a project-wide 403 (`PERMISSION_DENIED`) no longer wipes every device's token, and push stays on.
+- A network error or Google outage while fetching the FCM access token no longer turns messages off for a minute (410 `FEATURE_DISABLED`). Only a refused key (`invalid_grant`, `invalid_client`) does.
+- A supplement `reminderTime` outside 00:00 to 23:59 (`9:75`, `99:30`) answers 400 instead of 500 or being stored.
+- `GET /api/tracking/measurements?metrics=water_ml` sums the drinks logged at one instant instead of showing only the largest.
+- A backdated timestamp with a year before 1000 or after 9999 answers 400 instead of 500.
+- `POST /api/tracking/measurements/definitions` answers 400 for a non-string `keyName`, a blank or over-long `label` or a bad `unit`, instead of 500.
+- Injuries and muscle notes check `muscleGroup` the way soreness does, so a non-string or over-long one answers 400 instead of 500.
+- The admin feedback list sends `createdAt` as ISO UTC, so the feedback page shows the right local time.
+- Cycle stats report no current phase while the last cycle start is still in the future, instead of day -1 of menstruation.
+- A progress photo note longer than the note limit answers 400 like every other tracking note.
+- Clear All Data (`DELETE /api/auth/account/data`) keeps the account's consent history, so the Terms and health consent it still holds keep their record.
+- Program exercises written with accents or case that the catalog stores differently now match the catalog entry instead of creating a duplicate.
+- A program day whose split is named `constructor`, `__proto__` or another built-in object key now saves and reads back like any other.
+- A closing note sent to `POST /api/sessions/:sessionId/end` is kept when the workout was already auto-ended, as long as it has no note yet.
+- Editing a set's end time past its workout's end moves the workout's end and duration with it.
+- Deleting the same set twice at once no longer lowers the exercise's set count twice. An exercise name with surrounding spaces is trimmed before matching.
+- The stale-workout sweep keeps the workouts it already ended when a later batch fails, so their owners still get `session_auto_ended`.
+- `PATCH /api/sharing/joint-sessions/:id/progress` and `push_joint_progress` drop an `exerciseNames` that is not a list of strings or an `exerciseName` that is not a string, instead of storing and relaying it to the partner.
+- A progress photo tagged with muscle groups that differ only in case or trailing space (`Chest`, `chest `) uploads instead of answering 500.
+- `DELETE /api/push/token` keeps working when `DISABLED_FEATURES` lists `messages`, so signing out still unregisters the device.
+- `POST /api/schedule` and `PATCH /api/schedule/:id` answer 400 for a `startAt` year past 9999 instead of 500.
+- A WebSocket still authenticating answers the heartbeat ping, so a slow sign-in is no longer terminated as dead.
+- Legal pages served from the last good copy during a GitHub outage are fetched again an hour later, not on every request.
+- `GET /api/updates/manifest` skips an update whose `manifest.json` or `expo-signature` is not copied in yet, instead of answering 500.
+- `owngains backup prune` ages a backup by the timestamp in its name, so a copied or restored file is no longer kept past `BACKUP_RETENTION_DAYS`.
+- `PUT /api/auth/profile` answers 400 for a `heightCm` that is not a number or numeric string (`true` used to be stored as 1 cm).
+- Google sign-in, linking and re-checks answer 503 `GOOGLE_UNAVAILABLE` when the server cannot fetch Google's signing certificates, instead of 401 `GOOGLE_TOKEN_INVALID`.
+- Account export and deletion recover after a database error at their first use, instead of failing until the server restarts.
+- A trainer recording or editing a set for a client no longer replaces the client's own muscle labels for that exercise.
+- Deleting or editing a set while another set is being recorded in the same workout no longer fails with a deadlock.
+- `POST /api/sessions/rename-exercise` answers 400 for a `newName` over 255 characters instead of 500.
+- `PATCH /api/program/exercise/add` accepts `sets: 0`, as its validation already said it would.
+- An `exerciseName` sent alone for a joint-session exercise index past the end of the stored list is stored at that index, so the partner reads the right name.
+- Leaving a joint session that already ended no longer sends the partner a second `joint_session_ended`.
+- A WebSocket's messages are handled one at a time in order, so a message sent right behind `auth` is no longer refused as unauthenticated.
+- Shutdown closes WebSockets whose peer stopped answering after one second, so the server exits cleanly instead of at the 5 second backstop.
+- Admin metrics events that fail to save are kept for the next minute instead of dropped.
+
+### Security
+
+- `ws` is updated to 8.23, which fixes a high-severity resource-exhaustion bug (CVE-2026-140009) reachable through `/ws`.
+- The Docker images install current Alpine security updates at build time, which fixes a critical zlib CVE and nine high openssl CVEs that the base image still carried.
+- `docker-compose.yml` runs the server and the marketplace with a read-only root filesystem, a `/tmp` tmpfs, no Linux capabilities and `no-new-privileges`.
+- The signin and password re-check throttle counts an attempt before checking the password, so a parallel burst gets at most the free allowance plus one guess before the lock.
+- A declined trainer request starts the same cooldown as a declined friend request, and a declined friend request blocks a trainer request from the same sender, with the same 403 as a block.
+- The tracking relay (`/api/sharing/tracking`) serves and stores messages only between accepted friends, so a grant left from a removed friendship no longer works.
+- Registration answers 400 for a username or email that is not a string.
+- Photo upload slots and the one-upload-per-account claim are released when the route answers, not when the client disconnects, so disconnecting right after the body no longer starts extra parallel decodes.
+- A message arriving on a WebSocket the server already closed (revoked token, suspension, eviction) is ignored.
+- Marketplace: skin pages at `/skins/:id` share the 120 per minute per IP limit of `/api`.
+- Concurrent `/healthz` checks share one database probe instead of each taking a pool connection.
+- Refreshing a token while a password change or sign-out-everywhere runs can no longer leave a fresh, unrevoked refresh token behind.
+- The per-IP WebSocket connection cap groups IPv6 clients by /56, like the HTTP rate limits, so rotating addresses no longer gets past it.
+- `DELETE /api/sharing/permissions/:id` with no body no longer counts against the large-body rate limit.
+- Accepting a joint-session invite meant for someone else answers 404 like a missing invite, not 403, so invite ids can't be probed.
+
+### Internal
+
+- `.dockerignore` excludes `dist/`, `release/`, `.env.*`, `.claude/` and `.github/`, and `bun install` in the Dockerfiles uses a BuildKit cache mount.
+- The release script builds both platforms, needs the containerd image store, lists fixable critical and high CVEs found by `docker scout`, and stops on a fixable critical. Dependabot opens PRs for the pinned base image.
+- Regression tests for FCM token handling, supplement reminder times, the water sum, metric definitions, injury muscle groups and future cycle starts. Fixed the stale thumbnail comment in `schema.sql`.
+- README links the app's Google Play listing with a "Get it on Google Play" badge.
+- Tests for each fix above except the stale-workout batch failure, which has no test.
+- Claude Code subagent and skill instructions brought in line with the code (WS auth timeout, upload scope, migration mirroring, route guards, MariaDB, required env checks).
+- CLAUDE.md trimmed: removed tooling notes already loaded elsewhere plus a stale MCP server list, and moved the marketplace and changelog-stamping details into nested `src/marketplace/CLAUDE.md` and `scripts/CLAUDE.md`.
+- Regression tests for the auth, workout, program, joint-session and WebSocket fixes above. None for the refresh race, shutdown timing, the large-body limiter or metrics requeue.
+- `helmet` 9, with no change to any response header. `vite` is no longer pinned to 8.3.4 or listed as a dependency: vitest pulls in 8.4.5, which runs the global setup under Bun again and fixes a critical dev server advisory (GHSA-p4f5-76q4-ffq7).
+
 ## [1.3.0] - 2026-11-08
 
 ### Added
@@ -445,7 +525,8 @@ Add an entry under **Unreleased** in the same change that introduces it. At rele
 - README: operator responsibilities for self-hosted instances and for `REQUIRE_HEALTH_CONSENT=false`.
 - Fixed a flaky exercise-records test whose 2024-dated workouts were closed by the concurrent stale-session sweep test.
 
-[Unreleased]: https://github.com/Superak0s/OwnGains-Server/compare/v1.3.0...HEAD
+[Unreleased]: https://github.com/Superak0s/OwnGains-Server/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/Superak0s/OwnGains-Server/releases/tag/v1.4.0
 [1.3.0]: https://github.com/Superak0s/OwnGains-Server/releases/tag/v1.3.0
 [1.2.0]: https://github.com/Superak0s/OwnGains-Server/releases/tag/v1.2.0
 [1.1.2]: https://github.com/Superak0s/OwnGains-Server/releases/tag/v1.1.2

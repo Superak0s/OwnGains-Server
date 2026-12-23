@@ -163,6 +163,19 @@ describe("trainer routes", () => {
     expect((await send(coach.token, { toUsername: sam.username, includeTracking: false })).status).toBe(403)
   })
 
+  it("shares the friend-request cooldown both ways", async () => {
+    const coach = await signup("coachcd")
+    const lea = await signup("lea")
+    const r = (await send(coach.token, { toUsername: lea.username, includeTracking: false })).body.data.request
+    await request(app).post(`/api/trainer/requests/${r.id}/reject`).set(auth(lea.token))
+    expect((await send(coach.token, { toUsername: lea.username, includeTracking: false })).status).toBe(403)
+
+    const coach2 = await signup("coachcd2")
+    const fr = await request(app).post("/api/friends/request").set(auth(coach2.token)).send({ username: lea.username })
+    await request(app).post(`/api/friends/request/${fr.body.friendshipId}/reject`).set(auth(lea.token))
+    expect((await send(coach2.token, { toUsername: lea.username, includeTracking: false })).status).toBe(403)
+  })
+
   it("lets the sender cancel a request and a trainer drop a client", async () => {
     const coach = await signup("coachx")
     const kim = await signup("kim")

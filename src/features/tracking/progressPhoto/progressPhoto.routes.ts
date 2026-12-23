@@ -14,6 +14,7 @@ import {
   queryString,
   parseIntParam,
   parseBackdatedTimestamp,
+  requireOptionalNote,
 } from "@/middleware/validation.js"
 import { formatDateForMySQL, parseMySQLDate } from "@/config/database.js"
 import {
@@ -72,7 +73,7 @@ router.post(
       req.file.mimetype,
       {
         muscleGroups,
-        note: note || null,
+        note: requireOptionalNote(note || null) ?? null,
         angle: angle || "custom",
         customSideName: customSideName || null,
         takenAt: parseBackdatedTimestamp(takenAt || null, "takenAt"),

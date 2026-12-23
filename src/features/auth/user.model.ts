@@ -109,6 +109,12 @@ export async function getUserBodyData(userId: number): Promise<UserBodyData> {
  */
 const EXCLUDED_TABLES = new Set(["refresh_tokens", "push_tokens"])
 
+// Exported, but kept by "Clear All Data" and ignored when deciding whether an
+// account is empty. consent_events is the proof (GDPR Art. 7(1)) behind
+// users.terms_accepted_at and health_consent_at, which the wipe keeps, so
+// deleting it left consent recorded with no history. It goes with the account.
+const KEPT_ON_WIPE = new Set(["consent_events"])
+
 // Columns holding a users.id with no FK to declare it, so the schema walk
 // can't see them. idempotency_keys.actor_id is the acting trainer (0 = the
 // owner), and without this the trainee's export carried the trainer's
@@ -325,7 +331,10 @@ function getUserTables(): Promise<UserTables> {
       userColumns,
     )
     return { owned, userColumns, children }
-  })()
+  })().catch((err: unknown) => {
+    userTables = null // A DB blip must not cache the rejection for the process lifetime.
+    throw err
+  })
   return userTables
 }
 
@@ -465,6 +474,7 @@ async function exportTableRows(
 export async function purgeUnconsentedAccounts(days = 30): Promise<number> {
   const owned = await getUserOwnedTables()
   const empty = [...owned]
+    .filter(([table]) => !KEPT_ON_WIPE.has(table))
     .map(
       ([table, cols]) =>
         `AND NOT EXISTS (SELECT 1 FROM ${table} x WHERE ${cols.map((c) => "x." + c + " = u.id").join(" OR ")})`,
@@ -505,6 +515,7 @@ export async function deleteAllUserData(userId: number): Promise<void> {
     // skins.demo_for has no foreign key, so the table scan below never finds it.
     await deleteDemoSkins(connection, userId)
     for (const [table, columns] of tables) {
+      if (KEPT_ON_WIPE.has(table)) continue
       const anonymise = WIPE_ANONYMISES[table]
       await connection.execute(
         anonymise

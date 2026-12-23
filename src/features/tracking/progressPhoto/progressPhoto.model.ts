@@ -293,9 +293,12 @@ export async function uploadPhoto(
 
     // At most 20 distinct groups. query() rather than execute() so the varying
     // row count doesn't create a prepared statement per count.
+    // The column collation decides what is a duplicate ("Chest" = "chest" =
+    // "chest "), which the Set can't see, so the key collapses the rest.
     const unique = [...new Set(muscleGroups)]
     await connection.query(
-      `INSERT INTO progress_photo_muscles (photo_id, muscle_group) VALUES ?`,
+      `INSERT INTO progress_photo_muscles (photo_id, muscle_group) VALUES ?
+       ON DUPLICATE KEY UPDATE muscle_group = muscle_group`,
       [unique.map((m) => [photoId, m])],
     )
 

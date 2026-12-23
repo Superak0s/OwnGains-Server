@@ -623,7 +623,13 @@ async function flushEvents(): Promise<void> {
   if (!pendingEvents.length) return
   const rows = pendingEvents
   pendingEvents = []
-  await saveEvents(rows)
+  try {
+    await saveEvents(rows)
+  } catch (err) {
+    // Put them back for the next minute, oldest first, still capped.
+    pendingEvents = [...rows, ...pendingEvents].slice(-MAX_PENDING_EVENTS)
+    throw err
+  }
 }
 
 /** Saves closed periods and queued events, then trims both tables. */

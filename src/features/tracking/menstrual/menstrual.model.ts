@@ -210,7 +210,11 @@ export async function getCycleStats(
     ["ovulation", follicularEnd, ovulationEnd],
   ] as const
   const w = windows.find(([, , end]) => day <= end)
-  const currentPhase: CyclePhase = w
+  // A start up to a day ahead passes the backdating check (zone slack), and
+  // the cycle has not begun yet, so there is no current phase.
+  const currentPhase: CyclePhase | null = day < 0
+    ? null
+    : w
     ? { phase: w[0], daysInPhase: day - w[1], estimatedEnd: endOf(w[2]) }
     : {
         phase: "luteal",

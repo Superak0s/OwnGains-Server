@@ -19,3 +19,12 @@ backups/
 
 # Firebase service-account key for FCM_SERVICE_ACCOUNT
 firebase-key.json
+
+# The builder runs its own `bun run build`, and tsc never empties outDir, so a
+# local dist/ would carry stale or test files into the image.
+dist
+release
+.env.*
+!.env.example
+.claude
+.github

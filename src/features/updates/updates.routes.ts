@@ -1,6 +1,6 @@
 import { Router, Request, Response } from "express"
 import { randomBytes } from "node:crypto"
-import { readdir, readFile } from "node:fs/promises"
+import { access, readdir, readFile } from "node:fs/promises"
 import path from "node:path"
 import { AppError, ValidationError } from "@/middleware/errorHandler.js"
 
@@ -17,16 +17,27 @@ const CHANNELS = new Set(["play", "github"])
 const updatesDir = (): string | undefined =>
   process.env.UPDATES_DIR ? path.resolve(process.env.UPDATES_DIR) : undefined
 
-/** The newest `<stamp>` directory name, or undefined when there is none. */
+/**
+ * The newest complete `<stamp>` directory name, or undefined when there is
+ * none. One still being copied in (no manifest or signature yet) is skipped,
+ * or every app checking meanwhile got a 500.
+ */
 async function newestStamp(dir: string): Promise<string | undefined> {
   try {
     const entries = await readdir(dir, { withFileTypes: true })
     // ISO timestamps with ':' and '.' replaced by '-' sort lexicographically.
-    return entries
+    const stamps = entries
       .filter((e) => e.isDirectory() && STAMP.test(e.name))
       .map((e) => e.name)
       .sort()
-      .at(-1)
+      .reverse()
+    for (const stamp of stamps) {
+      const ok = await Promise.all(
+        ["manifest.json", "expo-signature"].map((f) => access(path.join(dir, stamp, f)).then(() => true, () => false)),
+      )
+      if (ok.every(Boolean)) return stamp
+    }
+    return undefined
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") return undefined
     throw err

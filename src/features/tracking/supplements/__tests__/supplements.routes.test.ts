@@ -21,6 +21,14 @@ describe("supplements routes", () => {
       .send({ name: "Vitamin D", reminderTime: "9am" })
     expect(badTime.status).toBe(400)
 
+    for (const reminderTime of ["9:75", "99:30", "24:00"]) {
+      const res = await request(app)
+        .post("/api/tracking/supplements")
+        .set(auth(u.token))
+        .send({ name: "Vitamin D", reminderTime })
+      expect(res.status).toBe(400)
+    }
+
     const badColor = await request(app)
       .post("/api/tracking/supplements")
       .set(auth(u.token))

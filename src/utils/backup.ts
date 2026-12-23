@@ -145,7 +145,13 @@ export async function listBackups(): Promise<BackupFile[]> {
  */
 export async function pruneBackups(): Promise<string[]> {
   const cutoff = Date.now() - retentionDays() * 86_400_000
-  const old = (await listBackups()).filter((b) => b.mtime.getTime() <= cutoff)
+  // Aged by the UTC timestamp in the name, like the listing: a copy or a
+  // restore from offsite storage resets mtime, and the retention clock with it.
+  const takenAt = (name: string) => {
+    const [, y, mo, d, h, mi, s] = /(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)(\d\d)/.exec(name)!.map(Number)
+    return Date.UTC(y, mo - 1, d, h, mi, s)
+  }
+  const old = (await listBackups()).filter((b) => takenAt(b.name) <= cutoff)
   await Promise.all(old.map((b) => unlink(b.path)))
   return old.map((b) => b.name)
 }

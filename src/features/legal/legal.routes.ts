@@ -30,8 +30,10 @@ async function load(page: string): Promise<string | null> {
     cache.set(page, { html, at: Date.now() })
     return html
   } catch (err) {
-    // GitHub down: keep serving the last good copy rather than nothing.
+    // GitHub down: keep serving the last good copy rather than nothing, and
+    // restart its TTL so every request doesn't wait out another timeout.
     logger.warn(`Legal page ${page} fetch failed: ${(err as Error).message}`)
+    if (hit) hit.at = Date.now()
     return hit?.html ?? null
   }
 }

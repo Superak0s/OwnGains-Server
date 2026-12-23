@@ -43,7 +43,7 @@ import {
 } from "./auth.model.js"
 import { verifyGoogleIdToken } from "./google.js"
 import {
-  assertNotThrottled,
+  claimAttempt,
   recordFailure,
   clearFailures,
   ThrottledError,
@@ -57,14 +57,14 @@ import {
 
 const router: Router = Router()
 
-/** assertNotThrottled, plus the Retry-After header a 429 should include. */
+/** claimAttempt (counts this attempt as a miss until it succeeds), plus the Retry-After header a 429 should include. */
 async function throttleGuard(
   res: Response,
   scope: ThrottleScope,
   subject: string,
 ): Promise<void> {
   try {
-    await assertNotThrottled(scope, subject)
+    await claimAttempt(scope, subject)
   } catch (err) {
     if (err instanceof ThrottledError)
       res.setHeader("Retry-After", String(err.retryAfter))
@@ -78,8 +78,11 @@ async function googleTokenMatches(userId: number, idToken: string): Promise<bool
   if (!sub) return false
   try {
     return (await verifyGoogleIdToken(idToken)).sub === sub
-  } catch {
-    return false
+  } catch (err) {
+    // A bad token is a miss. Anything else (Google unreachable) must surface,
+    // not read as a wrong credential and count against the reauth throttle.
+    if (err instanceof UnauthorizedError || err instanceof ForbiddenError) return false
+    throw err
   }
 }
 
@@ -109,7 +112,6 @@ async function requireCurrentPassword(
       (await verifyPassword(password, hash))
   }
   if (!ok) {
-    await recordFailure("reauth", subject)
     throw new ForbiddenError("Incorrect password")
   }
   await clearFailures("reauth", subject)
@@ -179,7 +181,6 @@ router.post("/signin", validateLogin, async (req: Request, res: Response) => {
     user?.password_hash ?? DUMMY_PASSWORD_HASH,
   )
   if (!user || !isValid) {
-    await recordFailure("signin", username)
     throw new UnauthorizedError("Invalid credentials")
   }
   await clearFailures("signin", username)
@@ -233,7 +234,6 @@ async function linkWithPassword(
     )
   await throttleGuard(res, "signin", user.username)
   if (!user.hasPassword || !(await verifyPassword(password, user.password_hash ?? DUMMY_PASSWORD_HASH))) {
-    await recordFailure("signin", user.username)
     throw new UnauthorizedError("Incorrect password", "GOOGLE_LINK_PASSWORD_INVALID")
   }
   await clearFailures("signin", user.username)
@@ -316,7 +316,13 @@ function addBodyProfileUpdates(
 ): void {
   // The app keeps height on-device. This is the only way it reaches the
   // server, which needs it to re-check a body-fat percentage.
-  if (heightCm !== undefined) updates.height_cm = Number(heightCm)
+  if (heightCm !== undefined) {
+    // Number(true) is 1 and Number([180]) is 180, which then passed the range
+    // check in updateUserProfile. Only numbers and numeric strings are read.
+    if (typeof heightCm !== "number" && typeof heightCm !== "string")
+      throw new ValidationError("heightCm must be a number")
+    updates.height_cm = Number(heightCm)
+  }
 
   // Which branch of the US-Navy formula to use, stored once instead of being
   // resent with every body-fat log. The column had no writer at all before.

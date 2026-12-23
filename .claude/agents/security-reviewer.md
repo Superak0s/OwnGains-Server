@@ -21,14 +21,15 @@ Scope, in priority order:
 2. **SQL** (every `pool.execute` call site): no ORM here, so check each query is parameterized
    with `?` placeholders. Any template literal or string concatenation carrying user input into
    SQL is a finding, no exceptions.
-3. **WebSocket** (`ws/wsServer.ts`): token arrives in an `auth` message, never the handshake URL. The 5s auth timeout, 20 msg/sec limit and 8KB cap still enforced; no message handler reachable
+3. **WebSocket** (`ws/wsServer.ts`): token arrives in an `auth` message, never the handshake URL. The 2s auth timeout (`authTimeoutMs`), 20 msg/sec limit and 8KB `maxPayload` still enforced. No message handler reachable
    before auth completes.
 4. **Rate limiting and proxy trust** (`src/server.ts`): body parsers still mounted *after* the rate
    limiters, and the 2mb program parser still behind `authenticateToken`. `TRUST_PROXY_HOPS`
    handling unchanged (a wrong value either collapses all clients into one bucket or lets a client
    spoof `X-Forwarded-For` to reset its own limiter).
-5. **Uploads** (`src/features/tracking/progressPhoto/`): size cap, image-only check and magic-byte
-   validation all present, and nothing writes an upload to disk or echoes its bytes into a response.
+5. **Uploads** (`src/middleware/imageUpload.ts` and every route that uses it, at least
+   `src/features/profilePhoto/` and `src/features/tracking/progressPhoto/`): size cap, image-only check and
+   magic-byte validation all present, and nothing writes an upload to disk or echoes its bytes into a response.
 6. **Error masking** (`src/middleware/errorHandler.ts`): internal details still masked when
    `NODE_ENV=production`, and no stack traces or SQL text reaching a client.
 

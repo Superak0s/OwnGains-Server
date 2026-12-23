@@ -2,7 +2,8 @@
 // plus the watch refresh and expiry.
 import { describe, it, expect, beforeAll, afterEach, vi } from "vitest"
 import request from "supertest"
-import { app, signup, auth } from "../../../../tests/helpers.js"
+import { app, signup, auth, internalId } from "../../../../tests/helpers.js"
+import { endJointSession, getJointSession } from "../sharing.model.js"
 
 afterEach(() => vi.restoreAllMocks())
 
@@ -48,6 +49,28 @@ describe("sharing route edges", () => {
       .set(auth(b.token))
       .send({ setIndex: 1 })
     expect(progress.status).toBe(200)
+    // A wrong shape is dropped, never relayed to the partner.
+    const bad = await request(app)
+      .patch(`/api/sharing/joint-sessions/${accept.body.jointSession.id}/progress`)
+      .set(auth(b.token))
+      .send({ exerciseNames: { a: 1 }, exerciseName: 42 })
+    expect(bad.status).toBe(200)
+    expect(JSON.stringify(bad.body)).not.toContain('"a":1')
+
+    // A lone name past the end of the list is stored at its own index, not appended.
+    const jointId = accept.body.jointSession.id
+    const far = await request(app)
+      .patch(`/api/sharing/joint-sessions/${jointId}/progress`)
+      .set(auth(b.token))
+      .send({ exerciseIndex: 3, exerciseName: "Row" })
+    expect(far.status).toBe(200)
+    const me = (await getJointSession(jointId))!.participants.find((p) => p.userId === b.user.id)!
+    expect(me.exerciseName).toBe("Row")
+    expect(me.exerciseNames).toEqual([null, null, null, "Row"])
+
+    // Only the leave that ends the session names a partner to notify.
+    expect((await endJointSession(jointId, await internalId(b.user.id))).partnerId).toBe(a.user.id)
+    expect((await endJointSession(jointId, await internalId(a.user.id))).partnerId).toBeNull()
   })
 
   it("refreshes a watch on every poll and drops it after 150s of silence", async () => {

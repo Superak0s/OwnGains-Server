@@ -24,7 +24,10 @@ router.use(authenticateToken, applyTrainerContext)
 
 function parseDate(value: unknown, name: string): Date {
   const date = typeof value === "string" ? new Date(value) : new Date(Number.NaN)
-  if (Number.isNaN(date.getTime())) throw new ValidationError(`${name} must be an ISO date`)
+  // DATETIME holds years 1000 to 9999. Past that MySQL refused the value and it was a 500.
+  const year = date.getUTCFullYear()
+  if (Number.isNaN(date.getTime()) || year < 1000 || year > 9999)
+    throw new ValidationError(`${name} must be an ISO date`)
   return date
 }
 

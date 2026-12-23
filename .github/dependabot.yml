@@ -1,0 +1,7 @@
+# The Dockerfiles pin the Bun base image, so it only moves through these PRs.
+version: 2
+updates:
+  - package-ecosystem: "docker"
+    directory: "/"
+    schedule:
+      interval: "weekly"

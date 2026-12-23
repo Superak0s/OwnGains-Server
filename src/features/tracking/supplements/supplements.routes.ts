@@ -30,7 +30,7 @@ const router: Router = Router()
 router.use(authenticateToken)
 router.use(healthConsentGuard)
 
-const VALID_TIME = /^\d{1,2}:\d{2}$/
+const VALID_TIME = /^([01]?\d|2[0-3]):[0-5]\d$/
 const VALID_HEX_COLOR = /^#[0-9A-Fa-f]{6}$/
 
 const isIntIn = (v: unknown, min: number, max: number): boolean =>

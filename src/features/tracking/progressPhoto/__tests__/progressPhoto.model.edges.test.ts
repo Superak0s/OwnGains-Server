@@ -39,4 +39,10 @@ describe("progress photo model edges", () => {
     expect((await getAllPhotos(userId)).data).toEqual([expect.objectContaining({ id, muscleGroups: ["chest"] })])
     await expect(getPhotoHash(userId, 999_999_999)).rejects.toThrow("Photo")
   })
+  it("stores muscle groups that differ only in case or trailing space once", async () => {
+    const u = await internalId((await signup("ppdup")).user.id)
+    const id = await uploadPhoto(u, png, "image/png", meta({ muscleGroups: ["Chest", "chest", "back", "back "] }))
+    const photo = (await getAllPhotos(u)).data.find((p) => p.id === id)!
+    expect(photo.muscleGroups).toHaveLength(2)
+  })
 })

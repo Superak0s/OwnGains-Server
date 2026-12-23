@@ -73,4 +73,52 @@ describe("workout data loss", () => {
     )
     expect(Number(rows[0]!.height_cm)).toBe(182)
   })
+  it("keeps the closing note sent after the sweep ended the workout", async () => {
+    const u = await signup("dlnote")
+    const id = (await request(app).post("/api/sessions/start").set(auth(u.token)).send({ dayNumber: 1, dayTitle: "Push", split: "push" })).body.session.id
+    // As the sweep would, without racing other files for its lock.
+    await pool.execute("UPDATE workouts SET end_time = NOW() WHERE id = ?", [id])
+    const end = await request(app).post(`/api/sessions/${id}/end`).set(auth(u.token)).send({ note: "felt strong" })
+    expect(end.body.alreadyEnded).toBe(true)
+    expect(end.body.session.note).toBe("felt strong")
+    // A replay never overwrites a note set since.
+    const again = await request(app).post(`/api/sessions/${id}/end`).set(auth(u.token)).send({ note: "older" })
+    expect(again.body.session.note).toBe("felt strong")
+  })
+
+  it("counts a doubled set delete once", async () => {
+    const u = await signup("dldel")
+    const id = (await request(app).post("/api/sessions/start").set(auth(u.token)).send({ dayNumber: 1, dayTitle: "Push", split: "push" })).body.session.id
+    const now = Date.now()
+    for (const setIndex of [0, 1])
+      await request(app).post(`/api/sessions/${id}/set`).set(auth(u.token)).send({
+        exerciseName: "Row", setIndex, startTime: new Date(now - 60_000).toISOString(), endTime: new Date(now - 30_000).toISOString(), weight: 50, reps: 5,
+      })
+    const del = () => request(app).delete(`/api/sessions/${id}/sets?exerciseName=Row&setIndex=1`).set(auth(u.token))
+    const counts = (await Promise.all([del(), del()])).map((r) => r.body.deletedCount)
+    expect(counts.sort()).toEqual([0, 1])
+    const [rows] = await pool.execute<RowDataPacket[]>("SELECT completed_sets FROM workouts WHERE id = ?", [id])
+    expect(rows[0].completed_sets).toBe(1)
+  })
+
+  it("moves a finished workout's end when a set's end is edited past it", async () => {
+    const u = await signup("dlend")
+    const id = (await request(app).post("/api/sessions/start").set(auth(u.token)).send({ dayNumber: 1, dayTitle: "Push", split: "push" })).body.session.id
+    await pool.execute("UPDATE workouts SET start_time = NOW() - INTERVAL 5 MINUTE WHERE id = ?", [id])
+    const now = Date.now()
+    const set = await request(app).post(`/api/sessions/${id}/set`).set(auth(u.token)).send({
+      exerciseName: "Row", setIndex: 0, startTime: new Date(now - 120_000).toISOString(), endTime: new Date(now - 90_000).toISOString(), weight: 50, reps: 5,
+    })
+    await request(app).post(`/api/sessions/${id}/end`).set(auth(u.token)).send({ endTime: new Date(now - 60_000).toISOString() })
+    const setId = set.body.timing?.id ?? set.body.set?.id
+    const [[row]] = await pool.execute<RowDataPacket[]>("SELECT id FROM workout_sets WHERE workout_id = ?", [id])
+    const later = new Date(now - 10_000)
+    later.setMilliseconds(0)
+    const patch = await request(app).patch(`/api/sessions/${id}/sets/${setId ?? row.id}`).set(auth(u.token)).send({ exerciseName: " Row ", endTime: later.toISOString() })
+    expect(patch.status).toBe(200)
+    const [[w]] = await pool.execute<RowDataPacket[]>("SELECT end_time >= (SELECT end_time FROM workout_sets WHERE workout_id = ?) AS ok FROM workouts WHERE id = ?", [id, id])
+    expect(Number(w.ok)).toBe(1)
+    const [[ex]] = await pool.execute<RowDataPacket[]>("SELECT e.name FROM workout_sets ws JOIN exercises e ON e.id = ws.exercise_id WHERE ws.workout_id = ?", [id])
+    expect(ex.name).toBe("Row")
+  })
 })
